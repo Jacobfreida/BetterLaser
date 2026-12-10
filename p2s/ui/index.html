@@ -1662,7 +1662,12 @@ function estimate(){
     const active = D.objects.filter(o => o.op && o.op.mode !== "off");
     $("#send").disabled = !active.length || !status.connected;
     if (!active.length){ $("#estimate").textContent = ""; return; }
-    try { const r = await api("/api/gcode", payload()); $("#estimate").textContent = resumeOn() ? `About ${fmtTime(r.seconds)} of laser time left to finish the job.` : `About ${fmtTime(r.seconds)} of laser time, ${active.length} object${active.length > 1 ? "s" : ""}.`; }
+    try {
+      const r = await api("/api/gcode", payload()), n = (r.learned && (r.learned.vector + r.learned.bitmap)) || 0;
+      $("#estimate").textContent = (resumeOn() ? `About ${fmtTime(r.seconds)} of laser time left to finish the job.` : `About ${fmtTime(r.seconds)} of laser time, ${active.length} object${active.length > 1 ? "s" : ""}.`)
+        + (n ? "" : " Rough until a few jobs have been timed.");
+      $("#estimate").title = n ? `Corrected from ${n} timed job${n > 1 ? "s" : ""} on this laser` : "Jobs loaded from this app are timed when they finish, and the estimate learns from them";
+    }
     catch(e){ $("#estimate").textContent = e.message; }
   }, 400);
 }
@@ -2089,7 +2094,18 @@ function showStatus(){
   $("#pauseBtn").disabled = $("#stopBtn").disabled = !c;
   $("#send").disabled = !c || !D.objects.some(o => o.op && o.op.mode !== "off");
 }
-async function poll(){ try { status = await api("/api/status"); } catch(e){ status = {connected:false}; } showStatus(); }
+let timedSeen = null;
+async function poll(){
+  try { status = await api("/api/status"); } catch(e){ status = {connected:false}; }
+  showStatus();
+  // a job this app loaded has finished and been timed: say how the estimate did
+  const t = status.lastTimed;
+  if (timedSeen === null && status.connected){ timedSeen = t ? t.t : 0; return; }   // not news from before the page opened
+  if (t && timedSeen !== null && t.t !== timedSeen){
+    toast(`Job finished in ${fmtTime(t.actual)} (estimated ${fmtTime(t.estimate)}). Future estimates learn from this.`);
+    timedSeen = t.t; estimate();
+  }
+}
 setInterval(() => { if (status.connected) poll(); }, 1500);
 
 // ---------------------------------------------------------------- files

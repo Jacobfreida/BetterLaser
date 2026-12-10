@@ -19,7 +19,7 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import compat, bgc, design, fonts, gcode, xcs
+from . import compat, bgc, design, fonts, gcode, timing, xcs
 from .device import P2S, DeviceError
 
 log = logging.getLogger("p2s.app")
@@ -110,6 +110,11 @@ class Machine:
             cm = st.get("curMode") or {}
             out.update(mode=cm.get("mode"), subMode=cm.get("subMode"), taskId=cm.get("taskId"),
                        alarms=(st.get("curAlarmInfo") or {}).get("alarm"))
+            rec = JOB_TIMER.seen(cm.get("mode"), cm.get("subMode"))
+            if rec:
+                self.last_timed = rec
+            if getattr(self, "last_timed", None):
+                out["lastTimed"] = self.last_timed
             out["lidClosed"] = (d.request("/v1/peripheral/param", params={"type": "gap"}) or {}).get("state") == "off"
             out["keyIn"] = (d.request("/v1/peripheral/param", params={"type": "machine_lock"}) or {}).get("state") == "on"
             if cm.get("mode") not in (None, "P_IDLE", "P_SLEEP"):
@@ -360,17 +365,69 @@ def raster_verified(job) -> bool:
     return gcode.RASTER_VERIFIED
 
 
-def estimate_seconds(job) -> float:
-    t = 0.0
-    for e in job.elements:
-        v = max(e.speed, 1)
-        n = max(1, e.passes)
-        for p in e.paths:
-            t += n * sum(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for a, b in zip(p, p[1:])) / v
-        for _, runs in e.rows:
-            if runs:
-                t += n * ((runs[-1][1] - runs[0][0]) + 2 * gcode.overscan(e.speed)) / v + 0.05
-    return t
+def estimate_parts(text: str) -> dict:
+    """Modelled seconds by kind for a job's G-code (see timing.py)."""
+    return timing.simulate(text)
+
+
+def estimate_seconds(job, text: str | None = None) -> float:
+    """Laser time for a job: the motion model, corrected by what timing real jobs taught."""
+    text = text if text is not None else gcode.generate(job)
+    return timing.estimate(text, load_settings().get("time_factors"))["seconds"]
+
+
+class JobTimer:
+    """Times the jobs this app loads, so the estimate can learn the machine's real speed.
+
+    The clock runs from the moment the laser starts working (after Start is pressed) to
+    "job finished", leaving out any time paused. A job that's stopped early, or where the
+    app wasn't watching for a while (status not polled for 30 s), isn't used.
+    """
+    def __init__(self):
+        self.pending = None       # {"task", "parts", "estimate"} for the job loaded last
+        self.start = None
+        self.paused = 0.0
+        self.pause_at = None
+        self.last_seen = None
+        self.gap = False
+
+    def loaded(self, task, parts, estimate):
+        self.pending = {"task": task, "parts": parts, "estimate": estimate}
+        self.start = None; self.paused = 0.0; self.pause_at = None; self.gap = False
+
+    def seen(self, mode, sub):
+        now = time.time()
+        if self.last_seen and now - self.last_seen > 30 and self.start:
+            self.gap = True
+        self.last_seen = now
+        if not self.pending:
+            return None
+        # running = a work mode, past "loaded, press Start"
+        working = (mode == "P_WORK" or (mode or "").startswith("Work")) and sub != "workReady"
+        paused = "ause" in (sub or "")
+        if working and self.start is None and not paused:
+            self.start = now
+        if self.start is not None:
+            if paused and self.pause_at is None:
+                self.pause_at = now
+            elif not paused and self.pause_at is not None:
+                self.paused += now - self.pause_at; self.pause_at = None
+        if self.start is not None and mode in ("P_WORK_DONE", "P_IDLE", "P_SLEEP", "P_ERROR"):
+            rec, self.pending = self.pending, None
+            if mode != "P_WORK_DONE" or self.gap:
+                return None                          # stopped, failed, or not watched: no data
+            actual = now - self.start - self.paused
+            rec.update(actual=round(actual, 1), t=round(now))
+            st = load_settings()
+            recs = (st.get("job_times") or []) + [rec]
+            st["job_times"] = recs[-30:]
+            st["time_factors"] = timing.learn(st["job_times"])
+            save_settings(st)
+            return rec
+        return None
+
+
+JOB_TIMER = JobTimer()
 
 
 def xcs_to_design(doc: dict) -> dict:
@@ -487,7 +544,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(xcs_to_design(b))
             if p == "/api/gcode":
                 text, job = job_text(b)
-                return self._json({"gcode": text, "seconds": estimate_seconds(job),
+                tf = load_settings().get("time_factors") or {}
+                return self._json({"gcode": text, "seconds": estimate_seconds(job, text),
+                                   "learned": {k: tf.get(k + "_jobs", 0) for k in ("vector", "bitmap")},
                                    "raster_verified": raster_verified(job),
                                    "has_raster": any(e.is_raster for e in job.elements)})
             if p == "/api/send":
@@ -508,7 +567,9 @@ class Handler(BaseHTTPRequestHandler):
                     if st.get("mode") not in ("P_IDLE", "P_WORK_DONE", "P_SLEEP", None):
                         raise DeviceError(f"The laser is busy ({st.get('mode')}). Stop or finish the current job first.")
                     task, fmt = d.send_job(text)
-                return self._json({"ok": True, "task": task, "format": fmt, "seconds": estimate_seconds(job)})
+                secs = estimate_seconds(job, text)
+                JOB_TIMER.loaded(task, {k: round(v, 2) for k, v in estimate_parts(text).items()}, round(secs, 1))
+                return self._json({"ok": True, "task": task, "format": fmt, "seconds": secs})
             if p in ("/api/pause", "/api/stop"):
                 with MACHINE.lock:
                     return self._json(MACHINE.need().set_state(p.rsplit("/", 1)[1]) or {"ok": True})

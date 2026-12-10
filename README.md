@@ -38,6 +38,10 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
   burned (or put the head's red dot on it and press *Use the red dot*). Only the rest of the
   engraving, then any scores and cuts, are loaded. The setting turns itself off once the job loads
   and isn't saved with the project.
+- **Time estimate:** worked out by stepping through the job the way the P2S moves (its own
+  acceleration settings, stopping at sharp corners). Every job loaded from the app is timed when
+  it finishes (pauses left out, stopped jobs ignored), and the estimate learns the machine's
+  start-up time and real speed from those, so it gets closer after a few jobs.
 - **Offset outline:** select a shape, text or line and click *Offset outline…* to make a new
   outline a set distance outside (positive) or inside (negative) it, around the same centre:
   rounded or sharp corners, one or several rings, outer edge only (a cut line around text), and
