@@ -98,5 +98,19 @@ pc, _, _ = design.text_geometry({**long, "box_width": 60, "align": "center"})
 assert min(x for q in pc for x, _ in q) > 0.5        # centred lines move in from the left edge
 _, _, h3 = design.text_geometry({**long, "box_width": 60, "size": 4})
 assert h3 < h2 / 2                                    # smaller letters, fewer and shorter lines
+# 11. rectangle corners: fillets are true arcs, chamfers are straight cuts, oversize corners shrink to fit
+sq = design.rect_outline(10, 10, {"style": "round", "r": [5, 5, 5, 5]})
+assert max(abs(math.dist(q, (5, 5)) - 5) for q in sq) < 1e-9          # r = half the side: a circle
+ch = design.rect_outline(20, 10, {"style": "chamfer", "r": [2, 0, 3, 0]})
+assert (20, 0) in ch and (0, 10) in ch and len(ch) == 7
+big = design.rect_outline(20, 10, {"style": "round", "r": [20, 20, 0, 0]})   # 20 + 20 on a 20 mm side
+assert min(y for _, y in big) >= -1e-9 and max(x for x, _ in big) <= 20 + 1e-9
+assert design.rect_outline(5, 5, {"style": "round", "r": [0, 0, 0, 0]}) == design.rect_outline(5, 5)
+job = design.build_job({"objects": [{"id": "r", "type": "rect", "x": 10, "y": 10, "w": 30, "h": 20,
+                                      "corners": {"style": "round", "r": [4, 4, 4, 4]},
+                                      "op": {"mode": "cut", "power": 50, "speed": 10}}]})
+pts = [p for path in job.elements[0].paths for p in path]
+assert not any(close(x, 10) and close(y, 10) for x, y in pts)          # the sharp corner is gone
+assert any(close(x, 10) and close(y, 14) for x, y in pts)              # the fillet meets the edge 4 mm down
 print("design checks passed: fill, nonzero holes/overlaps, rotation, text box, image power, job order, "
-      "text wrapped round shapes, lines, text boxes")
+      "text wrapped round shapes, lines, text boxes, rectangle corners")
