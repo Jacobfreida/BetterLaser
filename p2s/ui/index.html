@@ -301,6 +301,18 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
         <p class="muted" id="rotNote" style="grid-column:1/3;margin:0;line-height:1.4"></p>
       </div>
     </div>
+    <div id="resBox" style="margin-top:10px">
+      <label class="chk" title="Finish a picture or fill that stopped part way (power cut, error) without burning the same lines again"><input type="checkbox" id="resOn"> Resume a stopped job</label>
+      <div id="resFields" class="hidden" style="margin-top:8px">
+        <p class="muted" style="margin:0 0 8px;line-height:1.4">Don't move the material. Pictures burn line by line from the back of the bed to the front. Find the last line that burned, then click it on the bed (with the camera picture on) or put the red dot on it.</p>
+        <div class="grid2">
+          <button class="btn small" id="resPick" title="Click the last burned line on the picture or fill">Click it on the bed</button>
+          <button class="btn small" id="resDot" title="Use the head's red dot: open the laser head panel, jog the dot onto the last burned line, then press this">Use the red dot</button>
+          <label class="f" style="grid-column:1/3">Start at Y (mm)<input id="resY" type="number" step="0.1"></label>
+        </div>
+        <p class="muted" id="resNote" style="margin:6px 0 0;line-height:1.4"></p>
+      </div>
+    </div>
     <div class="focusrow">
       <label class="f">Focus height Z (mm)<input id="focal" type="number" step="0.1" placeholder="Measure first"></label>
       <button class="btn" id="measureBtn" title="Click a spot on the material to measure its height">Measure</button>
@@ -355,6 +367,7 @@ const selected = () => selIds.map(obj).filter(Boolean);
 const multi = () => selIds.length > 1;
 let view = {x:-10, y:-10, w:BED_W+20, h:BED_H+20};
 const imgCache = new Map();       // id -> HTMLImageElement (original picture)
+let resume = {id:null, y:null};       // resuming a stopped job: the picture or fill it stopped in, and the bed y
 let cropEd = null;                    // while cropping a picture: {id, l, t, r, b} in the picture's own mm
 const procCache = new Map();      // id -> {key, cols, rows, data(Uint8Array), url}
 let history = [], future = [];
@@ -437,6 +450,7 @@ function render(){
   drawSnapGrid();
   drawRotary();
   for (const o of D.objects) drawObject(o);
+  drawResume();
   drawGuides();
   if (multi()) for (const o of selected()) drawSelection(o, true);
   else if (sel && obj(sel)) drawSelection(obj(sel));
@@ -587,6 +601,7 @@ svg.addEventListener("pointerdown", ev => {
     return;
   }
   if (tool === "goto"){ setTool("select"); headCmd({action:"move", x:r3(p.x), y:r3(p.y), pointer:true}); return; }
+  if (tool === "resumeline"){ setTool("select"); setResumeAt(p.x, p.y); return; }
   if (tool === "rotline"){ snapshot(); D.rotary.axis_y = Math.round(Math.min(BED_H, Math.max(0, p.y)) * 2) / 2; setTool("select"); rotaryUI(); render(); estimate(); autosave(); return; }
   if (tool === "rect" || tool === "ellipse" || tool === "shape" || tool === "line"){ if (snapOn(ev)) p = snapPt(p); guides = []; drag = {kind:"draw", x0:p.x, y0:p.y, x1:p.x, y1:p.y}; return; }
   if (tool === "text"){ addText(p.x, p.y); setTool("select"); return; }
@@ -731,6 +746,7 @@ const HINTS = {select:"Drag to move · Ctrl+click selects several · drag empty 
   erase:"Brush over the picture to erase. Esc when done", restore:"Brush over erased parts to bring them back. Esc when done",
   crop:"Drag the yellow handles or the box to pick what to keep (Shift keeps the shape) · Enter applies · Esc cancels",
   wand:"Click an area of the picture to remove it (and everything connected of a similar colour)",
+  resumeline:"Click the last line that burned, on the picture or fill where the job stopped",
   rotline:"Click the top line of the object (where the laser should touch it first)"};
 function setTool(t){ tool = t; brushAt = null; if (t !== "crop") cropEd = null;
   for (const [id, k] of [["ierase","erase"],["irestore","restore"],["iwand","wand"],["icrop","crop"]]){ const b = F(id); if (b) b.setAttribute("aria-pressed", t === k); } for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", b.dataset.tool === t); $("#hint").textContent = HINTS[t] || ""; svg.style.cursor = t === "select" ? "default" : "crosshair"; svg.setAttribute("data-tool", t); }
@@ -1626,6 +1642,7 @@ function payload(){
   const out = {focal:isFinite(focal) ? focal : null, fan_gear:D.fan_gear, purifier_gear:D.purifier_gear, objects:objs};
   const r = rotary();
   if (r) out.rotary = {type:r.type, diameter:r.diameter > 0 ? r.diameter : null, axis_y:r.axis_y, align:r.align || "center"};
+  if (resumeOn()) out.resume = {id:resume.id, y:resume.y};
   return out;
 }
 let estTimer = null;
@@ -1635,7 +1652,7 @@ function estimate(){
     const active = D.objects.filter(o => o.op && o.op.mode !== "off");
     $("#send").disabled = !active.length || !status.connected;
     if (!active.length){ $("#estimate").textContent = ""; return; }
-    try { const r = await api("/api/gcode", payload()); $("#estimate").textContent = `About ${fmtTime(r.seconds)} of laser time, ${active.length} object${active.length > 1 ? "s" : ""}.`; }
+    try { const r = await api("/api/gcode", payload()); $("#estimate").textContent = resumeOn() ? `About ${fmtTime(r.seconds)} of laser time left to finish the job.` : `About ${fmtTime(r.seconds)} of laser time, ${active.length} object${active.length > 1 ? "s" : ""}.`; }
     catch(e){ $("#estimate").textContent = e.message; }
   }, 400);
 }
@@ -1658,15 +1675,68 @@ $("#send").onclick = async () => {
     warn += `<p><b>Fill and picture engraving ${rr ? "on the rotary are" : "are"} experimental.</b> Their move format hasn't been checked against xTool Studio's output yet. Run them only on scrap, stay at the machine, and be ready to press Stop.</p>
       <label class="chk"><input type="checkbox" id="allowExp"> I understand, load it anyway</label>`;
   }
-  const ok = await dialog("Load this job?", `<p>About ${fmtTime(r.seconds)} of laser time. Focus Z ${isFinite(focal) ? focal + " mm" : "not set"}.</p>${warn}
+  const resNote = resumeOn() ? `<p><b>Resuming:</b> starts at Y ${resume.y} mm in the picture or fill that stopped. What burned before that is skipped.</p>` : "";
+  const ok = await dialog(resumeOn() ? "Load the rest of this job?" : "Load this job?", `${resNote}<p>About ${fmtTime(r.seconds)} of laser time. Focus Z ${isFinite(focal) ? focal + " mm" : "not set"}.</p>${warn}
     <p>After it loads, close the lid and press <b>Start</b> on the laser.</p>`, [["Cancel", false], ["Load job", true, "primary"]]);
   if (!ok) return;
   if (r.has_raster && !r.raster_verified){ allow = !!(document.getElementById("allowExp") || {}).checked; if (!allow) return toast("Not loaded: tick the box to run experimental fill/picture engraving.", true); }
   $("#send").disabled = true; $("#send").textContent = "Loading…";
-  try { const s = await api("/api/send", {design:payload(), allow_unverified:allow}); toast(`Job loaded (${s.format === "bin" ? "binary" : "text"}). Close the lid and press Start on the laser.`); }
+  try { const s = await api("/api/send", {design:payload(), allow_unverified:allow}); toast(`Job loaded (${s.format === "bin" ? "binary" : "text"}). Close the lid and press Start on the laser.`);
+    if (resumeOn()){ F("resOn").checked = false; resumeUI(); }   // the next job starts from the beginning again
+  }
   catch(e){ toast(e.message, true); }
-  finally { $("#send").textContent = "Load job on laser"; estimate(); }
+  finally { $("#send").textContent = resumeOn() ? "Load the rest of the job" : "Load job on laser"; estimate(); }
 };
+// ---------------------------------------------------------------- resume a stopped job
+// (resume, declared at the top, isn't saved with the project, so a later job never quietly starts half way)
+const resumeOn = () => F("resOn").checked && resume.id && resume.y != null && !!obj(resume.id);
+const isRaster = o => o.op && (o.op.mode === "image" || o.op.mode === "fill");
+function rasterAt(x, y){
+  // the picture or fill under a bed point (topmost first)
+  for (const o of [...D.objects].reverse()){ if (!isRaster(o)) continue; const q = toLocal(o, {x, y}); if (q.x >= -0.5 && q.y >= -0.5 && q.x <= o.w + 0.5 && q.y <= o.h + 0.5) return o; }
+  return null;
+}
+function setResumeAt(x, y){
+  const o = rasterAt(x, y);
+  if (!o) return toast("That point isn't on a picture or fill. Click on the line where the engraving stopped.", true);
+  resume = {id:o.id, y:Math.round(y * 10) / 10}; resumeUI();
+}
+function resumeUI(){
+  const on = F("resOn").checked; F("resFields").classList.toggle("hidden", !on);
+  if (document.activeElement !== F("resY")) F("resY").value = resume.y ?? "";
+  const o = resume.id && obj(resume.id);
+  F("resNote").innerHTML = !on ? "" : !o ? "Not set yet." :
+    `Starts at Y ${resume.y} mm in ${o.type === "image" ? "the picture" : "the " + objName(o).toLowerCase() + " fill"}. Anything that burned before it is skipped. Scores and cuts still run, after the engraving.`;
+  $("#send").textContent = resumeOn() ? "Load the rest of the job" : "Load job on laser";
+  render(); estimate();
+}
+function drawResume(){
+  if (!resumeOn()) return;
+  const o = obj(resume.id), k = px(), y = resume.y, g = el("g", {"pointer-events":"none"}, svg);
+  // shade the part of that object that's already burned, mark the line it starts from
+  const top = Math.min(o.y, y);
+  el("rect", {x:o.x, y:top, width:o.w, height:Math.max(0, y - top), fill:"rgba(20,24,28,.45)"}, g);
+  el("line", {x1:o.x - k * 20, y1:y, x2:o.x + o.w + k * 20, y2:y, stroke:"#E0452B", "stroke-width":k * 2, "stroke-dasharray":`${k * 6} ${k * 3}`}, g);
+  const t = el("text", {x:o.x + o.w + k * 24, y:y + k * 4, fill:"#E0452B", "font-size":k * 12, "font-weight":600}, g); t.textContent = `Resume here (Y ${y})`;
+}
+F("resOn").onchange = resumeUI;
+F("resPick").onclick = () => setTool("resumeline");
+F("resDot").onclick = () => {
+  if (!head.known) return toast("The head's position isn't known yet. Open the laser head panel and move the red dot onto the last burned line first.", true);
+  setResumeAt(head.x, head.y);
+};
+F("resY").addEventListener("change", () => {
+  const y = parseFloat(F("resY").value);
+  if (!isFinite(y)){ resume.y = null; return resumeUI(); }
+  if (!resume.id || !obj(resume.id)){
+    // typed without clicking: the picture or fill that spans that line
+    const o = [...D.objects].reverse().find(o => isRaster(o) && y >= o.y && y <= o.y + o.h);
+    if (!o) return toast("No picture or fill crosses that Y. Click the line on the bed instead.", true);
+    resume.id = o.id;
+  }
+  resume.y = Math.round(y * 10) / 10; resumeUI();
+});
+
 $("#pauseBtn").onclick = async () => { try { await api("/api/pause", {}); toast("Pause sent."); } catch(e){ toast(e.message, true); } };
 $("#stopBtn").onclick = async () => { try { await api("/api/stop", {}); toast("Stop sent."); } catch(e){ toast(e.message, true); } };
 
