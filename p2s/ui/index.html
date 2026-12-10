@@ -1749,7 +1749,7 @@ F("rotSnap").onclick = () => {
 F("rotPick").onclick = () => setTool("rotline");
 
 // ---------------------------------------------------------------- focus height
-F("focal").addEventListener("change", () => { const v = parseFloat(F("focal").value); D.focal = isFinite(v) ? v : null; autosave(); if (cam.raw) dewarpCamera(); estimate(); });
+F("focal").addEventListener("change", () => { const v = parseFloat(F("focal").value); D.focal = isFinite(v) ? v : null; autosave(); if (cam.raw){ dewarpCamera(); checkAlignHeight(); } estimate(); });
 $("#measureBtn").onclick = () => { if (!status.connected) return toast("Connect to the laser first.", true); setTool("measure"); };
 async function doMeasure(x, y){
   if (!status.connected){ toast("Connect to the laser first.", true); setTool("select"); return; }
@@ -1773,7 +1773,7 @@ async function doMeasure(x, y){
     toast("Measuring…");
     const r = await api("/api/measure", {x, y});
     if (!r.ok){ toast(r.message || "Measurement out of range.", true); }
-    else { F("focal").value = r.focal; D.focal = r.focal; autosave(); toast(`Distance ${r.distance.toFixed(2)} mm, so focus Z is ${r.focal} mm.`); if (cam.raw) dewarpCamera(); }
+    else { F("focal").value = r.focal; D.focal = r.focal; autosave(); toast(`Distance ${r.distance.toFixed(2)} mm, so focus Z is ${r.focal} mm.`); if (cam.raw){ dewarpCamera(); checkAlignHeight(); } }
   } catch(e){ toast(e.message, true); }
   measureMark = null; render(); estimate();
 }
@@ -1844,13 +1844,37 @@ $("#cameraTool").onclick = () => takePhoto();
 $("#camRefresh").onclick = () => takePhoto();
 $("#camHide").onclick = () => { cam.visible = false; $("#camctl").classList.remove("on"); render(); };
 $("#camOpacity").oninput = () => { cam.opacity = +$("#camOpacity").value; render(); };
+// Material height (mm above the honeycomb) the picture is drawn for: from the focus height
+// (Z = 25 - height), else the calibration's 3 mm.
+function camDist(){ const f = parseFloat(F("focal").value), cal = settings.global_calib ? JSON.parse(settings.global_calib) : {}; return isFinite(f) ? 25 - f : (cal.thick0 || 3); }
+const camK = d => CAM_MODEL.h / (CAM_MODEL.h + (d - CAM_MODEL.thick0));
+const alignSet = a => !!a && (a.dx || a.dy || (a.scale && a.scale !== 1));
+// How far the picture can move between two heights, at the bed corner farthest from the camera
+function heightShift(d1, d2){
+  const far = Math.max(...[[0, 0], [CAM_W, 0], [0, BED_H], [CAM_W, BED_H]].map(([x, y]) => Math.hypot(x - CAM_MODEL.cx, y - CAM_MODEL.cy)));
+  return far * Math.abs(camK(d1) - camK(d2)) / Math.min(camK(d1), camK(d2));
+}
+// The alignment is kept and used for every photo. It remembers the material height it was set
+// at; a photo at another height gets a warning, since the picture's scale changes with height.
+function checkAlignHeight(){
+  const a = settings.cam_align;
+  if (!alignSet(a) || a.dist == null) return;
+  const now = camDist(), diff = Math.abs(now - a.dist);
+  if (diff < 0.5 || (cam.warnedAt != null && Math.abs(cam.warnedAt - now) < 0.05 && cam.warnedFor === cam.raw)) return;
+  cam.warnedAt = now; cam.warnedFor = cam.raw;              // once per photo and height
+  const th = d => `${d.toFixed(1)} mm (focus Z ${(25 - d).toFixed(1)})`;
+  dialog("Camera picture may be off", `<p>Your camera alignment is applied, but you set it for material ${th(a.dist)}. This photo is drawn for material ${th(now)}, which is ${diff.toFixed(1)} mm ${now > a.dist ? "thicker" : "thinner"}.</p>
+    <p>At a different height the picture can sit up to about <b>${Math.max(0.1, heightShift(a.dist, now)).toFixed(1)} mm</b> off, most at the edges farthest from the camera (front left). Check it against the red dot or a small test burn before lining up a job, and use <b>Align</b> again if it's off.</p>`,
+    [["OK", true, "primary"], ["Align now", "align"]]).then(r => { if (r === "align") $("#camAlign").click(); });
+}
 $("#camAlign").onclick = async () => {
   const a = settings.cam_align || {dx:0, dy:0, scale:1};
-  const ok = await dialog("Fine-tune camera alignment", `<p class="muted">Use this if the camera picture sits slightly off from where the laser actually burns. Burn a small shape, retake the photo, then nudge until they line up.</p>
+  const at = a.dist != null && alignSet(a) ? `<p class="muted">Last set for material ${a.dist.toFixed(1)} mm (focus Z ${(25 - a.dist).toFixed(1)}).</p>` : "";
+  const ok = await dialog("Fine-tune camera alignment", `<p class="muted">Use this if the camera picture sits slightly off from where the laser actually burns. Burn a small shape, retake the photo, then nudge until they line up. Measure the height first: the alignment is kept for later photos and is most accurate at the height it was set at.</p>${at}
     <div class="grid2"><label class="f">Shift right (mm)<input id="aDx" type="number" step="0.1" value="${a.dx}"></label><label class="f">Shift down (mm)<input id="aDy" type="number" step="0.1" value="${a.dy}"></label>
     <label class="f">Scale<input id="aSc" type="number" step="0.001" value="${a.scale}"></label></div>`, [["Cancel", false], ["Reset", "reset"], ["Apply", true, "primary"]]);
   if (!ok) return;
-  settings.cam_align = ok === "reset" ? {dx:0, dy:0, scale:1} : {dx:+document.getElementById("aDx").value || 0, dy:+document.getElementById("aDy").value || 0, scale:+document.getElementById("aSc").value || 1};
+  settings.cam_align = ok === "reset" ? {dx:0, dy:0, scale:1} : {dx:+document.getElementById("aDx").value || 0, dy:+document.getElementById("aDy").value || 0, scale:+document.getElementById("aSc").value || 1, dist:r3(camDist())};
   await api("/api/settings", {cam_align:settings.cam_align}).catch(() => {}); dewarpCamera();
 };
 async function takePhoto(){
@@ -1861,6 +1885,7 @@ async function takePhoto(){
     const r = await api("/api/camera", {stream:"0"});
     cam.raw = await loadImg("data:image/jpeg;base64," + r.jpeg);
     cam.visible = true; $("#camctl").classList.add("on"); dewarpCamera();
+    checkAlignHeight();
   } catch(e){ toast("Camera: " + e.message, true); }
 }
 function dewarpCamera(){
@@ -1872,9 +1897,8 @@ function dewarpCamera(){
   const src = document.createElement("canvas"); src.width = cam.raw.naturalWidth; src.height = cam.raw.naturalHeight;
   const sctx = src.getContext("2d"); sctx.drawImage(cam.raw, 0, 0); const sd = sctx.getImageData(0, 0, src.width, src.height).data, sw = src.width, sh = src.height;
   const dst = document.createElement("canvas"); dst.width = W; dst.height = H; const dctx = dst.getContext("2d"), out = dctx.createImageData(W, H), od = out.data;
-  const focal = parseFloat(F("focal").value), dist = isFinite(focal) ? 25 - focal : cal.thick0 || 3;
   const a = settings.cam_align || {dx:0, dy:0, scale:1};
-  const k = CAM_MODEL.h / (CAM_MODEL.h + (dist - (cal.thick0 || 3))) * (a.scale || 1);
+  const k = camK(camDist()) * (a.scale || 1);
   const gs = (cal.image_dst_w / (nw - 1)) / S;               // grid spacing in mm (10)
   for (let y = 0; y < H; y++){
     const Y = (y + 0.5) / S + a.dy;
