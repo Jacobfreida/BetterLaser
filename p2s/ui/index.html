@@ -1304,11 +1304,16 @@ async function loadFonts(){
 }
 function defaultFont(){ const pref = ["Arial","Segoe UI","Calibri","DejaVu Sans","Liberation Sans"]; for (const n of pref){ const f = fonts.find(f => f.family === n && /regular|normal|book/i.test(f.style)); if (f) return f.id; } return fonts[0] ? fonts[0].id : ""; }
 const isBoxText = o => !!(o && o.type === "text" && o.text && o.text.box_width && !isWrapped(o));
+// Text with nothing to draw (all deleted, or only spaces) has no size. Keep the box as it was
+// while it's empty, or the next letters typed would be scaled from a zero-size box and stay
+// invisible.
+const emptyText = r => !(r.nat_w > 0.01 && r.nat_h > 0.01);
 async function refreshText(o, keepScale){
   if (isBoxText(o)){
     // text box: letters stay at the chosen size, lines wrap to the box width, height follows
     try {
       const r = await api("/api/text", o.text);
+      if (emptyText(r)){ o._outline = r; return; }
       o.w = r3(r.nat_w); o.h = r3(r.nat_h); o.nat_w = r.nat_w; o.nat_h = r.nat_h; o._outline = r;
     } catch(e){ toast("Couldn't render the text: " + e.message, true); }
     return;
@@ -1320,6 +1325,7 @@ async function refreshText(o, keepScale){
       try {
         const tc = {...t}; delete tc._outline;
         const r = await api("/api/text", {...o.text, target_obj:tc});
+        if (emptyText(r)){ o._outline = r; return; }
         o.x = r3(r.x); o.y = r3(r.y); o.w = r3(r.nat_w); o.h = r3(r.nat_h); o.rot = 0; o.nat_w = r.nat_w; o.nat_h = r.nat_h; o._outline = r;
       } catch(e){ toast(e.message, true); }
       return;
@@ -1327,7 +1333,10 @@ async function refreshText(o, keepScale){
   }
   try {
     const r = await api("/api/text", o.text);
-    if (keepScale && o.nat_w){ const sx = o.w / o.nat_w, sy = o.h / o.nat_h; o.w = r3(r.nat_w * sx); o.h = r3(r.nat_h * sy); }
+    if (emptyText(r)){ o._outline = r; return; }
+    const sx = o.w / o.nat_w, sy = o.h / o.nat_h, ok = v => isFinite(v) && v > 1e-3;
+    // keep the stretch the box had (a box shrunk to nothing by the old bug starts again at natural size)
+    if (keepScale && o.nat_w > 0.01 && o.nat_h > 0.01 && ok(sx) && ok(sy)){ o.w = r3(r.nat_w * sx); o.h = r3(r.nat_h * sy); }
     else { o.w = r3(r.nat_w); o.h = r3(r.nat_h); }
     o.nat_w = r.nat_w; o.nat_h = r.nat_h; o._outline = r;
   } catch(e){ toast("Couldn't render the text: " + e.message, true); }
