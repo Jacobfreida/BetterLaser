@@ -5,6 +5,7 @@ A design is plain JSON (also the app's project file format):
 {
   "focal": 15.5,                     # Z for the job (25 - measured distance), mm
   "fan_gear": 3, "purifier_gear": 4,
+  "resume": {"id": "<object id>", "y": 123.4},   # optional: finish a job that stopped part way
   "rotary": {"type": "roller" | "chuck", "diameter": 80, "axis_y": 125,   # optional, RA2
              "align": "center" | "edge"},   # centre of the design or Studio's edge on the line
   "objects": [
@@ -260,6 +261,31 @@ def _image_rows(o: dict, op: dict) -> list:
     return out
 
 
+def _resume(elements: list, resume: dict) -> list:
+    """Finish a job that stopped part way (power cut, fault) without redoing what's burned.
+
+    Pictures and fills burn line by line from the back of the bed (small y) to the front,
+    in job order. resume = {"id": the picture or fill that was burning, "y": bed y of the
+    first line still to do}. Everything before that object in the job is dropped, that
+    object's lines above y are dropped, and everything after it runs in full.
+    """
+    rid, y = str(resume.get("id", "")), resume.get("y")
+    if y is None:
+        raise DesignError("Resume: set where the engraving stopped.")
+    y = float(y)
+    idx = next((i for i, e in enumerate(elements) if e.id == rid), None)
+    if idx is None:
+        raise DesignError("Resume: the picture or fill it stopped in isn't in the job (deleted or set to Off?).")
+    e = elements[idx]
+    if not e.rows:
+        raise DesignError("Resume works from a picture or a fill; pick the line where the engraving stopped.")
+    left = [(ry, runs) for ry, runs in e.rows if ry >= y - 1e-6]
+    if not left:
+        raise DesignError("Resume: that line is below the end of the picture, so nothing of it is left to burn.")
+    e.rows = left
+    return elements[idx:]
+
+
 def build_job(design: dict) -> Job:
     objs = [o for o in design.get("objects", []) if (o.get("op") or {}).get("mode", "off") != "off"]
     if not objs:
@@ -309,6 +335,8 @@ def build_job(design: dict) -> Job:
             elements.append(e)
     if not elements:
         raise DesignError("The design produced no laser moves (empty text or blank image?)")
+    if design.get("resume"):
+        elements = _resume(elements, design["resume"])
     rot = design.get("rotary") or None
     if rot:
         rot = {"model": "ra2", "type": rot.get("type", "roller"),

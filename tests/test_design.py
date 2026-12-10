@@ -112,5 +112,23 @@ job = design.build_job({"objects": [{"id": "r", "type": "rect", "x": 10, "y": 10
 pts = [p for path in job.elements[0].paths for p in path]
 assert not any(close(x, 10) and close(y, 10) for x, y in pts)          # the sharp corner is gone
 assert any(close(x, 10) and close(y, 14) for x, y in pts)              # the fillet meets the edge 4 mm down
+# 12. resume a stopped job: skip what came before, the picture's lines above y, keep what follows
+def pic(i, x, y):
+    return {"id": i, "type": "image", "x": x, "y": y, "w": 10, "h": 10,
+            "image": {"cols": 10, "rows": 10, "data": base64.b64encode(bytes(100)).decode()},
+            "op": {"mode": "image", "power": 30, "speed": 100, "density": 10}}
+two = {"objects": [pic("a", 0, 0), pic("b", 0, 20),
+                   {"id": "c", "type": "rect", "x": 0, "y": 0, "w": 30, "h": 30, "op": {"mode": "cut", "power": 50, "speed": 10}}]}
+full = design.build_job(two)
+assert [e.id for e in full.elements] == ["a", "b", "c"] and len(full.elements[1].rows) == 10
+res = design.build_job({**two, "resume": {"id": "b", "y": 25}})
+assert [e.id for e in res.elements] == ["b", "c"]                        # picture a was finished
+assert [round(y, 2) for y, _ in res.elements[0].rows] == [25.5, 26.5, 27.5, 28.5, 29.5]
+assert res.elements[1].paths == full.elements[2].paths                    # the cut still runs in full
+for bad in ({"id": "c", "y": 5}, {"id": "zz", "y": 5}, {"id": "b", "y": 40}):
+    try:
+        design.build_job({**two, "resume": bad}); raise AssertionError(bad)
+    except design.DesignError:
+        pass
 print("design checks passed: fill, nonzero holes/overlaps, rotation, text box, image power, job order, "
-      "text wrapped round shapes, lines, text boxes, rectangle corners")
+      "text wrapped round shapes, lines, text boxes, rectangle corners, resume")
