@@ -10,6 +10,7 @@ A design is plain JSON (also the app's project file format):
   "objects": [
     {"id": "...", "type": "rect" | "ellipse" | "text" | "image" | "path",
      "x": 10, "y": 10, "w": 50, "h": 20, "rot": 0,          # mm, rot = degrees clockwise
+     "corners": {"style": "round" | "chamfer", "r": [tl, tr, br, bl]},   # rect only, mm
      "text": {"content": "Hi", "font": "<path>|<index>", "size": 20, "align": "left",
               "line_spacing": 1.2, "letter_spacing": 0},
      "image": {"cols": 300, "rows": 120, "data": "<base64, one byte per pixel>"},
@@ -163,12 +164,45 @@ def wrap_text_paths(t: dict, target: dict):
     return out
 
 
+def rect_outline(w, h, corners=None, seg=0.3):
+    """A rectangle's closed outline, with rounded (filleted) or chamfered corners.
+
+    corners: {"style": "round" | "chamfer", "r": [top-left, top-right, bottom-right, bottom-left]}
+    in mm. Sizes that don't fit are scaled down together, so two corners on one side
+    never overlap (a 10 x 10 square with r = 5 everywhere is a circle).
+    """
+    c = corners or {}
+    style = c.get("style")
+    r = [max(0.0, float(v or 0)) for v in (c.get("r") or [0, 0, 0, 0])][:4]
+    r += [0.0] * (4 - len(r))
+    if style not in ("round", "chamfer") or not any(r):
+        return [(0, 0), (w, 0), (w, h), (0, h), (0, 0)]
+    tl, tr, br, bl = r
+    k = 1.0
+    for side, a, b in ((w, tl, tr), (w, bl, br), (h, tl, bl), (h, tr, br)):
+        if a + b > side > 0:
+            k = min(k, side / (a + b))
+    tl, tr, br, bl = (v * k for v in (tl, tr, br, bl))
+    pts = []
+    # each corner: centre of the arc, radius, start angle (degrees, y down), clockwise on screen
+    for cx, cy, rr, a0 in ((w - tr, tr, tr, -90), (w - br, h - br, br, 0), (bl, h - bl, bl, 90), (tl, tl, tl, 180)):
+        if rr <= 1e-9:
+            pts.append((cx, cy))
+            continue
+        n = 1 if style == "chamfer" else max(4, math.ceil(rr * math.pi / 2 / seg))
+        for i in range(n + 1):
+            a = math.radians(a0 + 90 * i / n)
+            pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+    pts.append(pts[0])
+    return pts
+
+
 def local_geometry(o: dict):
     """(paths in local coords, natural width, natural height) for vector objects."""
     t = o["type"]
     w, h = float(o["w"]), float(o["h"])
     if t == "rect":
-        return [[(0, 0), (w, 0), (w, h), (0, h), (0, 0)]], w, h
+        return [rect_outline(w, h, o.get("corners"))], w, h
     if t == "ellipse":
         return [_ellipse(w, h)], w, h
     if t == "text":

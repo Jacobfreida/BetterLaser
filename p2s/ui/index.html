@@ -209,6 +209,15 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
         <label class="f" id="sinnerF">Inner size (%)<input id="sinner" type="number" min="10" max="95" step="1"></label>
         <label class="f" id="sradiusF">Corner radius (mm)<input id="sradius" type="number" min="0" step="0.5"></label>
       </div>
+      <div id="rectFields" class="hidden grid2" style="margin-top:12px">
+        <label class="f">Corners<select id="rstyle" title="Round (fillet) or cut off (chamfer) the rectangle's corners"><option value="sharp">Sharp</option><option value="round">Rounded (fillet)</option><option value="chamfer">Chamfered</option></select></label>
+        <label class="f" id="rallF"><span id="rallLbl">Radius (mm)</span><input id="rall" type="number" min="0" step="0.5"></label>
+        <label class="chk" id="reachF" style="grid-column:1/3"><input type="checkbox" id="reach"> Set each corner separately</label>
+        <label class="f reachF">Top left<input id="rtl" type="number" min="0" step="0.5"></label>
+        <label class="f reachF">Top right<input id="rtr" type="number" min="0" step="0.5"></label>
+        <label class="f reachF">Bottom left<input id="rbl" type="number" min="0" step="0.5"></label>
+        <label class="f reachF">Bottom right<input id="rbr" type="number" min="0" step="0.5"></label>
+      </div>
       <div id="textFields" class="hidden" style="margin-top:12px">
         <label class="f">Text<textarea id="ttext" rows="2"></textarea></label>
         <div class="grid2" style="margin-top:8px">
@@ -233,6 +242,8 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
           <label class="chk" style="align-self:end"><input type="checkbox" id="iinvert"> Invert</label>
         </div>
         <div class="toolrow">
+          <button class="btn small" id="icrop" title="Trim the edges off the picture: drag the handles, then press Enter">Crop</button>
+          <button class="btn small hidden" id="iuncrop" title="Bring back the whole picture">Uncrop</button>
           <button class="btn small" id="ibgRemove" title="Remove the plain background around the subject (works from the picture's edges)">Remove background</button>
           <button class="btn small" id="iwand" title="Click an area of the picture to remove it and everything connected of a similar colour">Remove area</button>
           <button class="btn small" id="ierase" title="Brush over the picture to erase">Eraser</button>
@@ -344,6 +355,7 @@ const selected = () => selIds.map(obj).filter(Boolean);
 const multi = () => selIds.length > 1;
 let view = {x:-10, y:-10, w:BED_W+20, h:BED_H+20};
 const imgCache = new Map();       // id -> HTMLImageElement (original picture)
+let cropEd = null;                    // while cropping a picture: {id, l, t, r, b} in the picture's own mm
 const procCache = new Map();      // id -> {key, cols, rows, data(Uint8Array), url}
 let history = [], future = [];
 let cam = {url:null, visible:false, opacity:0.9, raw:null};
@@ -501,7 +513,10 @@ function drawObject(o){
   const fillOn = mode === "fill";
   const vis = {fill: fillOn ? col : "rgba(0,0,0,0)", "fill-opacity": fillOn ? 0.75 : 1, stroke:col, "stroke-width":sw, "vector-effect":"non-scaling-stroke"};
   if (mode === "off") vis["stroke-dasharray"] = `${px() * 4} ${px() * 3}`;
-  if (o.type === "rect") el("rect", {width:o.w, height:o.h, ...vis}, g);
+  if (o.type === "rect"){
+    if (hasCorners(o)) el("path", {d:pathD([rectOutline(o.w, o.h, o.corners)]), ...vis}, g);
+    else el("rect", {width:o.w, height:o.h, ...vis}, g);
+  }
   else if (o.type === "ellipse") el("ellipse", {cx:o.w / 2, cy:o.h / 2, rx:o.w / 2, ry:o.h / 2, ...vis}, g);
   else if (o.type === "text" || o.type === "path"){
     const paths = o.type === "text" ? (o._outline && o._outline.paths) : o.paths, nw = o.type === "text" ? o._outline && o._outline.nat_w : o.nat_w, nh = o.type === "text" ? o._outline && o._outline.nat_h : o.nat_h;
@@ -514,6 +529,14 @@ function drawObject(o){
     const pc = procCache.get(o.id);
     // only the parts that burn are drawn; the rest of the picture box is see-through
     el("rect", {width:o.w, height:o.h, fill:"transparent", stroke:"rgba(46,139,87,.55)", "stroke-width":px(), "stroke-dasharray":`${px() * 4} ${px() * 3}`}, g);
+    if (cropEd && cropEd.id === o.id && o.src){
+      // cropping: the whole original picture faded, the part being kept at full strength
+      const f = cropFull(o), b = cropEd;
+      el("image", {href:o.src, x:f.l, y:f.t, width:f.r - f.l, height:f.b - f.t, preserveAspectRatio:"none", opacity:0.3}, g);
+      const v = el("svg", {x:b.l, y:b.t, width:b.r - b.l, height:b.b - b.t, viewBox:`${b.l} ${b.t} ${b.r - b.l} ${b.b - b.t}`, preserveAspectRatio:"none", overflow:"hidden"}, g);
+      el("image", {href:o.src, x:f.l, y:f.t, width:f.r - f.l, height:f.b - f.t, preserveAspectRatio:"none"}, v);
+      return;
+    }
     if (pc && pc.url) el("image", {href:pc.url, width:o.w, height:o.h, preserveAspectRatio:"none", style:"image-rendering:pixelated"}, g);
     el("rect", {width:o.w, height:o.h, fill:"none", stroke:col, "stroke-width":sw, "vector-effect":"non-scaling-stroke"}, g);
   }
@@ -523,6 +546,13 @@ function drawSelection(o, outlineOnly){
   const g = el("g", {transform:objTransform(o)}, svg), hs = px() * 9;
   el("rect", {x:0, y:0, width:o.w, height:o.h, fill:"none", stroke:"#F2B400", "stroke-width":px() * 1.4, "stroke-dasharray":`${px() * 5} ${px() * 3}`}, g);
   if (isWrapped(o) || outlineOnly) return;
+  if (cropEd && cropEd.id === o.id){
+    const b = cropEd, mx = (b.l + b.r) / 2, my = (b.t + b.b) / 2;
+    el("rect", {x:b.l, y:b.t, width:b.r - b.l, height:b.b - b.t, fill:"rgba(0,0,0,0)", stroke:"#fff", "stroke-width":px() * 1.6, "data-handle":"c-move", style:"cursor:move"}, g);
+    for (const [hx, hy, c] of [[b.l,b.t,"nw"],[mx,b.t,"n"],[b.r,b.t,"ne"],[b.r,my,"e"],[b.r,b.b,"se"],[mx,b.b,"s"],[b.l,b.b,"sw"],[b.l,my,"w"]])
+      el("rect", {x:hx - hs / 2, y:hy - hs / 2, width:hs, height:hs, fill:"#F2B400", stroke:"#20262E", "stroke-width":px(), "data-handle":"c-" + c, style:`cursor:${c}-resize`}, g);
+    return;
+  }
   for (const [cx, cy, c] of [[0,0,"nw"],[o.w,0,"ne"],[0,o.h,"sw"],[o.w,o.h,"se"]])
     el("rect", {x:cx - hs / 2, y:cy - hs / 2, width:hs, height:hs, fill:"#fff", stroke:"#20262E", "stroke-width":px(), "data-handle":c, style:`cursor:${c}-resize`}, g);
   if (o.type !== "image"){
@@ -539,6 +569,12 @@ svg.addEventListener("pointerdown", ev => {
   let p = screenToMm(ev); const handle = ev.target.getAttribute && ev.target.getAttribute("data-handle");
   if (ev.button === 1 || spaceDown){ drag = {kind:"pan", sx:ev.clientX, sy:ev.clientY, v:{...view}}; return; }
   if (tool === "measure"){ doMeasure(p.x, p.y); return; }
+  if (tool === "crop"){
+    const o = cropEd && obj(cropEd.id);
+    if (!o){ setTool("select"); return; }
+    if (handle && handle.startsWith("c-")){ drag = {kind:"crop", h:handle.slice(2), o, p0:toLocal(o, p), start:{...cropEd}}; return; }
+    applyCrop(); return;                           // a click anywhere else finishes cropping
+  }
   if (tool === "erase" || tool === "restore" || tool === "wand"){
     const o = obj(sel);
     if (!o || o.type !== "image"){ setTool("select"); return; }
@@ -584,6 +620,7 @@ svg.addEventListener("pointermove", ev => {
     paintMask(drag.o, drag.last, q, tool === "erase"); drag.last = q;
     brushAt = p; maskChangedSoon(drag.o); return;
   }
+  if (drag.kind === "crop"){ moveCrop(drag, toLocal(drag.o, p), ev.shiftKey); render(); return; }
   if (drag.kind === "wrap"){
     const o = drag.o, w = o.text.wrap; let a = (Math.atan2(p.y - drag.c[1], p.x - drag.c[0]) - drag.a0) * 180 / Math.PI;
     a = ((a + 540) % 360) - 180; w.shift = Math.round((drag.shift0 + (w.side === "inside" ? -a : a)) * 10) / 10; drag.moved = true;
@@ -669,6 +706,8 @@ document.addEventListener("keydown", ev => {
   if (typing) return;
   if ((ev.key === "Delete" || ev.key === "Backspace") && sel){ snapshot(); const gone = new Set(selIds); for (const id of gone) unwrapFor(id); D.objects = D.objects.filter(o => !gone.has(o.id)); setSel(null); inspector(); render(); estimate(); autosave(); return; }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a"){ ev.preventDefault(); selIds = D.objects.map(o => o.id); sel = selIds[selIds.length - 1] || null; inspector(); render(); return; }
+  if (tool === "crop" && ev.key === "Enter"){ ev.preventDefault(); applyCrop(); return; }
+  if (tool === "crop" && ev.key === "Escape"){ setTool("select"); render(); toast("Crop cancelled."); return; }
   if (ev.key === "Escape"){ setSel(null); setTool("select"); showHeadPanel(false); inspector(); render(); return; }
   const arrows = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]};
   if (arrows[ev.key] && sel){ ev.preventDefault(); const s = ev.shiftKey ? 10 : 1; snapshot(); for (const o of selected()){ o.x = r3(o.x + arrows[ev.key][0] * s); o.y = r3(o.y + arrows[ev.key][1] * s); } render(); inspectorValues(); autosave(); return; }
@@ -690,10 +729,11 @@ const HINTS = {select:"Drag to move · Ctrl+click selects several · drag empty 
   line:"Drag to draw a line (Shift snaps to 45°)", shape:"Drag on the bed to draw a shape (Shift keeps it even). Change the shape on the right.", measure:"Click the spot on the material to measure. The head moves so its height sensor (right of the laser) is over it.",
   goto:"Click where the head should go; the red pointer turns on there",
   erase:"Brush over the picture to erase. Esc when done", restore:"Brush over erased parts to bring them back. Esc when done",
+  crop:"Drag the yellow handles or the box to pick what to keep (Shift keeps the shape) · Enter applies · Esc cancels",
   wand:"Click an area of the picture to remove it (and everything connected of a similar colour)",
   rotline:"Click the top line of the object (where the laser should touch it first)"};
-function setTool(t){ tool = t; brushAt = null;
-  for (const [id, k] of [["ierase","erase"],["irestore","restore"],["iwand","wand"]]){ const b = F(id); if (b) b.setAttribute("aria-pressed", t === k); } for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", b.dataset.tool === t); $("#hint").textContent = HINTS[t] || ""; svg.style.cursor = t === "select" ? "default" : "crosshair"; svg.setAttribute("data-tool", t); }
+function setTool(t){ tool = t; brushAt = null; if (t !== "crop") cropEd = null;
+  for (const [id, k] of [["ierase","erase"],["irestore","restore"],["iwand","wand"],["icrop","crop"]]){ const b = F(id); if (b) b.setAttribute("aria-pressed", t === k); } for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", b.dataset.tool === t); $("#hint").textContent = HINTS[t] || ""; svg.style.cursor = t === "select" ? "default" : "crosshair"; svg.setAttribute("data-tool", t); }
 for (const b of document.querySelectorAll("[data-tool]")) b.onclick = () => setTool(b.dataset.tool);
 
 // ---------------------------------------------------------------- inspector
@@ -719,6 +759,8 @@ function inspector(){
   $("#textFields").classList.toggle("hidden", o.type !== "text"); $("#imgFields").classList.toggle("hidden", o.type !== "image");
   $("#shapeFields").classList.toggle("hidden", !o.shape || o.shape.kind === "line");
   F("offsetBtn").classList.toggle("hidden", o.type === "image");
+  $("#rectFields").classList.toggle("hidden", o.type !== "rect");
+  if (o.type === "rect") cornerFields(o);
   if (o.shape && o.shape.kind !== "line"){
     const k = o.shape.kind; F("skind").value = k; F("ssides").value = o.shape.sides; F("sinner").value = o.shape.inner; F("sradius").value = o.shape.radius;
     F("ssidesF").classList.toggle("hidden", !(k === "polygon" || k === "star")); F("ssidesLbl").textContent = k === "star" ? "Points" : "Sides";
@@ -736,6 +778,7 @@ function inspector(){
     for (const e of document.querySelectorAll(".wrapF")) e.classList.toggle("hidden", !wrapped);
   }
   if (o.type === "text"){ F("ttext").value = o.text.content; F("tfont").value = o.text.font; F("tsize").value = o.text.size; F("talign").value = o.text.align || "left"; }
+  if (o.type === "image") F("iuncrop").classList.toggle("hidden", !o.crop);
   if (o.type === "image"){ const a = o.adj || {}; F("ibright").value = a.brightness || 0; F("icontrast").value = a.contrast || 0; F("igamma").value = a.gamma || 1; F("iinvert").checked = !!a.invert; const pc = procCache.get(o.id); $("#imgprev").src = pc ? pc.url : ""; }
   for (const b of document.querySelectorAll("#modes button")){
     const m = b.dataset.m; b.setAttribute("aria-pressed", o.op.mode === m);
@@ -853,6 +896,29 @@ for (const id of ["skind","ssides","sinner","sradius"]) F(id).addEventListener("
   o.shape = {...o.shape, kind:k, sides:clamp(Math.round(+F("ssides").value || 6), 3, 40), inner:clamp(+F("sinner").value || 50, 10, 95), radius:Math.max(0, +F("sradius").value || 0)};
   regenShape(o); rewrapFor(o); render(); inspector(); estimate(); autosave();
 });
+// rectangle corners: one size for all four, or each corner on its own
+function cornerFields(o){
+  const c = o.corners || {}, r = c.r || [0, 0, 0, 0], style = c.style || "sharp", sharp = style === "sharp";
+  const each = !!c.each, put = (id, v) => { if (document.activeElement !== F(id)) F(id).value = v; };
+  F("rstyle").value = style; F("reach").checked = each;
+  F("rallLbl").textContent = style === "chamfer" ? "Size (mm)" : "Radius (mm)";
+  F("rallF").classList.toggle("hidden", sharp || each); F("reachF").classList.toggle("hidden", sharp);
+  for (const e of document.querySelectorAll(".reachF")) e.classList.toggle("hidden", sharp || !each);
+  put("rall", r3(Math.max(...r))); put("rtl", r3(r[0])); put("rtr", r3(r[1])); put("rbr", r3(r[2])); put("rbl", r3(r[3]));
+}
+for (const id of ["rstyle","rall","reach","rtl","rtr","rbr","rbl"]) F(id).addEventListener("change", () => {
+  const o = obj(sel); if (!o || o.type !== "rect") return;
+  snapshot();
+  const style = F("rstyle").value, each = F("reach").checked, v = id => Math.max(0, +F(id).value || 0);
+  let r;
+  if (id === "reach" && !each) r = Array(4).fill(Math.max(v("rtl"), v("rtr"), v("rbr"), v("rbl")));   // back to one size: the largest
+  else if (each) r = [v("rtl"), v("rtr"), v("rbr"), v("rbl")];
+  else r = Array(4).fill(v("rall"));
+  // picking Rounded or Chamfered on a sharp rectangle starts from a sensible size
+  if (id === "rstyle" && style !== "sharp" && !r.some(x => x > 0)) r = Array(4).fill(r3(Math.max(0.5, Math.min(o.w, o.h) / 8)));
+  if (style === "sharp") delete o.corners; else o.corners = {style, r:r.map(r3), each};
+  rewrapFor(o); render(); inspector(); estimate(); autosave();
+});
 for (const id of ["ibright","icontrast","igamma","iinvert"]) F(id).addEventListener(id === "iinvert" ? "change" : "input", () => {
   const o = obj(sel); if (!o) return; o.adj = {brightness:+F("ibright").value, contrast:+F("icontrast").value, gamma:+F("igamma").value, invert:F("iinvert").checked}; processImage(o);
 });
@@ -933,7 +999,7 @@ function objectLoops(o){
   // the object's outlines in bed mm, as [{pts, closed}]
   const a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const T = (lx, ly) => { const dx = lx - o.w / 2, dy = ly - o.h / 2; return [cx + dx * ca - dy * sa, cy + dx * sa + dy * ca]; };
-  if (o.type === "rect") return [{closed:true, pts:[[0,0],[o.w,0],[o.w,o.h],[0,o.h]].map(([x, y]) => T(x, y))}];
+  if (o.type === "rect"){ const pts = rectOutline(o.w, o.h, o.corners); pts.pop(); return [{closed:true, pts:pts.map(([x, y]) => T(x, y))}]; }
   if (o.type === "ellipse"){ const n = 360, pts = []; for (let i = 0; i < n; i++){ const t = 2 * Math.PI * i / n; pts.push(T(o.w / 2 + o.w / 2 * Math.cos(t), o.h / 2 + o.h / 2 * Math.sin(t))); } return [{closed:true, pts}]; }
   const paths = o.type === "text" ? o._outline && o._outline.paths : o.paths, nw = o.type === "text" ? o._outline && o._outline.nat_w : o.nat_w, nh = o.type === "text" ? o._outline && o._outline.nat_h : o.nat_h;
   if (!paths) return [];
@@ -1164,6 +1230,23 @@ function makeLine(x0, y0, x1, y1){
   const o = {id:uid(), type:"path", shape:{kind:"line", down}, x:r3(Math.min(x0, x1)), y:r3(Math.min(y0, y1)), w:r3(w), h:r3(h), rot:0, op:{mode:"score", ...DEFAULT_OP.score}};
   regenShape(o); return o;
 }
+// a rectangle's outline with rounded (fillet) or chamfered corners; same as design.rect_outline.
+// corners = {style:"round"|"chamfer", r:[top-left, top-right, bottom-right, bottom-left]} in mm.
+// Corners too big for a side shrink together, so they never overlap.
+const hasCorners = o => !!(o.corners && (o.corners.style === "round" || o.corners.style === "chamfer") && o.corners.r && o.corners.r.some(v => v > 0));
+function rectOutline(w, h, c){
+  if (!c || !(c.style === "round" || c.style === "chamfer") || !c.r || !c.r.some(v => v > 0)) return [[0,0],[w,0],[w,h],[0,h],[0,0]];
+  let [tl, tr, br, bl] = c.r.map(v => Math.max(0, +v || 0)), k = 1;
+  for (const [side, a, b] of [[w, tl, tr], [w, bl, br], [h, tl, bl], [h, tr, br]]) if (a + b > side && side > 0) k = Math.min(k, side / (a + b));
+  [tl, tr, br, bl] = [tl, tr, br, bl].map(v => v * k);
+  const pts = [];
+  for (const [cx, cy, r, a0] of [[w - tr, tr, tr, -90], [w - br, h - br, br, 0], [bl, h - bl, bl, 90], [tl, tl, tl, 180]]){
+    if (r <= 1e-9){ pts.push([cx, cy]); continue; }
+    const n = c.style === "chamfer" ? 1 : Math.max(4, Math.ceil(r * Math.PI / 2 / 0.3));
+    for (let i = 0; i <= n; i++){ const a = (a0 + 90 * i / n) * Math.PI / 180; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+  }
+  pts.push(pts[0]); return pts;
+}
 // shape outlines are rebuilt from their settings at the object's current size (so corners stay round)
 function regenShape(o){
   const s = o.shape, w = Math.max(o.w, 0.01), h = Math.max(o.h, 0.01);
@@ -1281,10 +1364,11 @@ function toImagePx(o, p, clampIt){
   const [w, h] = maskSize(im), a = -(o.rot || 0) * Math.PI / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   const lx = (p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a) + o.w / 2, ly = (p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a) + o.h / 2;
   if (!clampIt && (lx < 0 || ly < 0 || lx > o.w || ly > o.h)) return null;
-  return {x:lx / o.w * w, y:ly / o.h * h};
+  const c = cropOf(o);
+  return {x:(c[0] + lx / o.w * (c[2] - c[0])) * w, y:(c[1] + ly / o.h * (c[3] - c[1])) * h};
 }
 function paintMask(o, a, b, erase){
-  const cv = editMask(o), k = cv.getContext("2d"), r = (parseFloat(F("ibrush").value) || 5) / 2 * cv.width / o.w;
+  const cv = editMask(o), k = cv.getContext("2d"), r = (parseFloat(F("ibrush").value) || 5) / 2 * cv.width * (cropOf(o)[2] - cropOf(o)[0]) / o.w;
   k.save(); k.globalCompositeOperation = erase ? "destination-out" : "source-over"; k.fillStyle = k.strokeStyle = "#000";
   k.lineWidth = r * 2; k.lineCap = "round"; k.beginPath(); k.moveTo(a.x, a.y); k.lineTo(b.x + 0.01, b.y); k.stroke(); k.restore();
   maskCache.get(o.id).dirty = true; maskChangedSoon(o);
@@ -1331,15 +1415,88 @@ function removeArea(o, seeds, silent){
 F("ibgRemove").onclick = () => {
   const o = obj(sel); if (!o || o.type !== "image" || !imgCache.get(o.id)) return;
   snapshot();
-  const cv = editMask(o), w = cv.width, h = cv.height, seeds = [], step = Math.max(1, Math.round(Math.min(w, h) / 200));
-  for (let x = 0; x < w; x += step){ seeds.push([x, 0], [x, h - 1]); }
-  for (let y = 0; y < h; y += step){ seeds.push([0, y], [w - 1, y]); }
+  const cv = editMask(o), w = cv.width, h = cv.height, seeds = [], c = cropOf(o);
+  // the edges of the part that's kept (the whole picture unless it's cropped)
+  const x0 = Math.floor(c[0] * w), x1 = Math.min(w - 1, Math.ceil(c[2] * w) - 1), y0 = Math.floor(c[1] * h), y1 = Math.min(h - 1, Math.ceil(c[3] * h) - 1);
+  const step = Math.max(1, Math.round(Math.min(x1 - x0, y1 - y0) / 200));
+  for (let x = x0; x <= x1; x += step){ seeds.push([x, y0], [x, y1]); }
+  for (let y = y0; y <= y1; y += step){ seeds.push([x0, y], [x1, y]); }
   const n = removeArea(o, seeds, true);
   toast(n ? `Background removed (${Math.round(100 * n / (w * h))}% of the picture). Too much or too little? Undo and change Colour match, or touch up with Eraser / Restore.` : "No plain background found at the edges. Try Remove area or the Eraser.");
 };
 const toggleTool = k => () => { const o = obj(sel); if (!o || o.type !== "image") return; setTool(tool === k ? "select" : k); };
 F("iwand").onclick = toggleTool("wand"); F("ierase").onclick = toggleTool("erase"); F("irestore").onclick = toggleTool("restore");
 F("imaskReset").onclick = () => { const o = obj(sel); if (!o || !o.mask) return; snapshot(); delete o.mask; maskCache.delete(o.id); processImage(o); estimate(); autosave(); };
+
+// ---------------------------------------------------------------- picture crop
+// o.crop = [left, top, right, bottom] as fractions of the original picture (absent = all of it).
+// Cropping keeps the scale: the picture box shrinks to the part that's kept and stays where it was
+// on the bed. The original picture and its eraser mask are kept whole, so Uncrop brings it all back.
+const cropOf = o => o.crop || [0, 0, 1, 1];
+function drawCropped(ctx, src, w, h, o){
+  const c = cropOf(o), sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+  ctx.drawImage(src, c[0] * sw, c[1] * sh, (c[2] - c[0]) * sw, (c[3] - c[1]) * sh, 0, 0, w, h);
+}
+// the whole original picture, in the current box's mm (the box is 0..w, 0..h)
+function cropFull(o){
+  const c = cropOf(o), W = o.w / (c[2] - c[0]), H = o.h / (c[3] - c[1]);
+  return {l:-c[0] * W, t:-c[1] * H, r:(1 - c[0]) * W, b:(1 - c[1]) * H, W, H};
+}
+function toLocal(o, p){
+  const a = -(o.rot || 0) * Math.PI / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  return {x:(p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a) + o.w / 2, y:(p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a) + o.h / 2};
+}
+function moveCrop(d, q, keepShape){
+  const f = cropFull(d.o), s = d.start, dx = q.x - d.p0.x, dy = q.y - d.p0.y, MIN = 1, b = {...s};
+  if (d.h === "move"){
+    const w = s.r - s.l, h = s.b - s.t;
+    b.l = Math.min(Math.max(s.l + dx, f.l), f.r - w); b.t = Math.min(Math.max(s.t + dy, f.t), f.b - h); b.r = b.l + w; b.b = b.t + h;
+  } else {
+    if (d.h.includes("w")) b.l = Math.min(Math.max(s.l + dx, f.l), s.r - MIN);
+    if (d.h.includes("e")) b.r = Math.max(Math.min(s.r + dx, f.r), s.l + MIN);
+    if (d.h.includes("n")) b.t = Math.min(Math.max(s.t + dy, f.t), s.b - MIN);
+    if (d.h.includes("s")) b.b = Math.max(Math.min(s.b + dy, f.b), s.t + MIN);
+    if (keepShape && d.h.length === 2){
+      // Shift on a corner: keep the box's shape, fixed at the opposite corner, inside the picture
+      const ar = (s.r - s.l) / (s.b - s.t), ax = d.h.includes("w") ? s.r : s.l, ay = d.h.includes("n") ? s.b : s.t;
+      let w = b.r - b.l, h = b.b - b.t;
+      if (w / h > ar) w = h * ar; else h = w / ar;
+      const roomX = d.h.includes("w") ? ax - f.l : f.r - ax, roomY = d.h.includes("n") ? ay - f.t : f.b - ay;
+      const k = Math.min(1, roomX / w, roomY / h); w *= k; h *= k;
+      if (d.h.includes("w")) b.l = ax - w; else b.r = ax + w;
+      if (d.h.includes("n")) b.t = ay - h; else b.b = ay + h;
+    }
+  }
+  Object.assign(cropEd, {l:b.l, t:b.t, r:b.r, b:b.b});
+}
+function startCrop(){
+  const o = obj(sel); if (!o || o.type !== "image" || !o.src) return;
+  if (tool === "crop"){ applyCrop(); return; }
+  setTool("crop"); cropEd = {id:o.id, l:0, t:0, r:o.w, b:o.h}; render();
+}
+function applyCrop(){
+  const e = cropEd, o = e && obj(e.id); setTool("select");
+  if (!o){ render(); return; }
+  const near = (a, b) => Math.abs(a - b) < 1e-3;
+  if (near(e.l, 0) && near(e.t, 0) && near(e.r, o.w) && near(e.b, o.h)){ render(); return; }   // nothing changed
+  snapshot();
+  const f = cropFull(o), c = [(e.l - f.l) / f.W, (e.t - f.t) / f.H, (e.r - f.l) / f.W, (e.b - f.t) / f.H].map(v => Math.min(1, Math.max(0, Math.round(v * 1e6) / 1e6)));
+  // keep the kept part exactly where it was on the bed
+  const a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), mx = (e.l + e.r) / 2 - o.w / 2, my = (e.t + e.b) / 2 - o.h / 2;
+  const gx = o.x + o.w / 2 + mx * ca - my * sa, gy = o.y + o.h / 2 + mx * sa + my * ca, w = e.r - e.l, h = e.b - e.t;
+  if (c[0] <= 0 && c[1] <= 0 && c[2] >= 1 && c[3] >= 1) delete o.crop; else o.crop = c;
+  o.w = r3(w); o.h = r3(h); o.x = r3(gx - w / 2); o.y = r3(gy - h / 2);
+  processImage(o); inspector(); render(); estimate(); autosave();
+}
+F("icrop").onclick = startCrop;
+F("iuncrop").onclick = () => {
+  const o = obj(sel); if (!o || !o.crop) return;
+  setTool("select"); snapshot();
+  const f = cropFull(o), a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  const mx = (f.l + f.r) / 2 - o.w / 2, my = (f.t + f.b) / 2 - o.h / 2, gx = o.x + o.w / 2 + mx * ca - my * sa, gy = o.y + o.h / 2 + mx * sa + my * ca;
+  delete o.crop; o.w = r3(f.W); o.h = r3(f.H); o.x = r3(gx - f.W / 2); o.y = r3(gy - f.H / 2);
+  processImage(o); inspector(); render(); estimate(); autosave();
+};
 
 async function ensureImage(o){ if (!imgCache.has(o.id) && o.src){ imgCache.set(o.id, await loadImg(o.src)); processImage(o); } }
 
@@ -1364,10 +1521,10 @@ async function processImage(o){
   if (mk){
     // erased / removed parts become transparent, which burns as nothing (white)
     const t = document.createElement("canvas"); t.width = cols; t.height = rows;
-    const tc = t.getContext("2d"); tc.imageSmoothingQuality = "high"; tc.drawImage(im, 0, 0, cols, rows);
-    tc.globalCompositeOperation = "destination-in"; tc.drawImage(mk, 0, 0, cols, rows);
+    const tc = t.getContext("2d"); tc.imageSmoothingQuality = "high"; drawCropped(tc, im, cols, rows, o);
+    tc.globalCompositeOperation = "destination-in"; drawCropped(tc, mk, cols, rows, o);
     ctx.drawImage(t, 0, 0);
-  } else ctx.drawImage(im, 0, 0, cols, rows);
+  } else drawCropped(ctx, im, cols, rows, o);
   const id = ctx.getImageData(0, 0, cols, rows), d = id.data, a = o.adj || {};
   const g = new Float32Array(cols * rows);
   const br = (a.brightness || 0) * 2.55, ct = (a.contrast || 0), cf = (259 * (ct + 255)) / (255 * (259 - ct)), gm = a.gamma || 1;

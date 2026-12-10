@@ -27,6 +27,12 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
   clicked region of similar colour; *Eraser* and *Restore* are brushes (size in mm). Removed parts
   never burn. Undo works on every step and *Reset* brings the whole picture back. Only the parts
   that will burn are drawn on the bed; the rest of the picture box is see-through.
+- **Crop:** click *Crop* in the picture panel, drag the yellow handles (or the box) to the part to
+  keep, and press Enter. Shift keeps the box's shape. The kept part stays where it was on the bed,
+  and *Uncrop* brings the whole picture back.
+- **Rectangle corners:** a rectangle's *Corners* setting rounds them (fillet) or cuts them off
+  (chamfer), with one size for all four or each corner set separately. Corners keep their size when
+  the rectangle is resized, and text wrapped round it follows the new outline.
 - **Offset outline:** select a shape, text or line and click *Offset outline…* to make a new
   outline a set distance outside (positive) or inside (negative) it, around the same centre:
   rounded or sharp corners, one or several rings, outer edge only (a cut line around text), and
