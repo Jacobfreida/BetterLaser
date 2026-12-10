@@ -158,6 +158,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
     <input type="range" id="camOpacity" min="0.1" max="1" step="0.05" value="0.9" aria-label="Camera opacity" style="width:90px">
     <button class="btn small" id="camRefresh">Retake</button>
     <button class="btn small" id="camAlign" title="Fine-tune camera alignment">Align</button>
+    <button class="btn small" id="camCorner" title="Try switching on the fixed red laser in the back right corner (for measuring height with the camera)">Corner laser test</button>
     <button class="btn small" id="camHide">Hide</button>
   </div>
   <div id="headPanel" class="hidden" role="dialog" aria-label="Laser head">
@@ -1877,6 +1878,59 @@ $("#camAlign").onclick = async () => {
   settings.cam_align = ok === "reset" ? {dx:0, dy:0, scale:1} : {dx:+document.getElementById("aDx").value || 0, dy:+document.getElementById("aDy").value || 0, scale:+document.getElementById("aSc").value || 1, dist:r3(camDist())};
   await api("/api/settings", {cam_align:settings.cam_align}).catch(() => {}); dewarpCamera();
 };
+// ---------------------------------------------------------------- corner laser test
+// Tries each guessed command for the fixed corner laser: a photo with it off, one with it
+// on, and the difference shows where a new red spot appeared. The result is kept in settings
+// (corner_laser) so the height-from-camera feature can use the command that worked.
+function redSpot(offImg, onImg){
+  // the spot that got most "redder" (red minus the other two) between the photos, at half size
+  const w = Math.round(onImg.naturalWidth / 2), h = Math.round(onImg.naturalHeight / 2), c = document.createElement("canvas"); c.width = w; c.height = h;
+  const k = c.getContext("2d", {willReadFrequently:true});
+  k.drawImage(offImg, 0, 0, w, h); const a = k.getImageData(0, 0, w, h).data;
+  k.drawImage(onImg, 0, 0, w, h); const b = k.getImageData(0, 0, w, h).data;
+  let best = 0, bi = 0, sum = 0;
+  for (let i = 0; i < w * h; i++){
+    const j = i * 4, d = (b[j] - (b[j + 1] + b[j + 2]) / 2) - (a[j] - (a[j + 1] + a[j + 2]) / 2);
+    sum += Math.abs(d); if (d > best){ best = d; bi = i; }
+  }
+  const noise = sum / (w * h);
+  return {x:(bi % w + 0.5) / w, y:(Math.floor(bi / w) + 0.5) / h, strength:best, found:best > 60 && best > noise * 8};
+}
+$("#camCorner").onclick = async () => {
+  if (!status.connected) return toast("Connect to the laser first.", true);
+  const go = await dialog("Corner laser test", `<p>This tries to switch on the red laser fixed in the back right corner, which xTool Studio uses for Quick Measure. It's only a red pointer light: the cutting laser stays off.</p>
+    <p>The head moves to its home corner first. For each try it takes a photo with the corner laser off and one with it on, and looks for a new red spot. Put a piece of plain, light-coloured material in the middle of the bed and close the lid.</p>`, [["Cancel", false], ["Start", true, "primary"]]);
+  if (!go) return;
+  const log = [];
+  for (let g = 0; ; g++){
+    let r;
+    try { toast(`Try ${g + 1}: taking photos…`); r = await api("/api/corner_laser", {guess:g}); }
+    catch(e){ log.push(`try ${g + 1}: ${e.message}`); break; }
+    let spot = null, html;
+    if (r.on){
+      const [off, on] = await Promise.all([loadImg("data:image/jpeg;base64," + r.off), loadImg("data:image/jpeg;base64," + r.on)]);
+      spot = redSpot(off, on);
+      html = `<div style="position:relative"><img src="data:image/jpeg;base64,${r.on}" style="width:100%;border-radius:4px" alt="Lid camera photo with the corner laser switched on">
+        ${spot.found ? `<div style="position:absolute;left:${spot.x * 100}%;top:${spot.y * 100}%;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid #2BD9E0;border-radius:50%"></div>` : ""}</div>
+        <p>${spot.found ? "A new red spot appeared where the blue circle is." : "No new red spot was found automatically."} Do you see the corner laser's red spot on the bed?</p>`;
+    } else html = `<p>The machine refused this command (${r.error || "no reply"}), so the laser didn't come on.</p>`;
+    log.push(`try ${g + 1}: ${r.label} -> ${r.on ? (spot.found ? `spot at ${(spot.x * 100).toFixed(0)}%, ${(spot.y * 100).toFixed(0)}% (strength ${Math.round(spot.strength)})` : "no spot") : "refused: " + r.error}`);
+    const last = g + 1 >= r.count;
+    const ans = r.on ? await dialog(`Corner laser test: try ${g + 1} of ${r.count}`, html, [["Stop", false], ...(last ? [] : [["No, try the next one", "next"]]), ["Yes, I see it", "yes", "primary"]])
+                     : (last ? false : "next");
+    if (ans === "yes"){
+      settings.corner_laser = {guess:g, label:r.label, spot:spot && spot.found ? {x:spot.x, y:spot.y} : null};
+      await api("/api/settings", {corner_laser:settings.corner_laser}).catch(() => {});
+      log.push("-> this one works");
+      break;
+    }
+    if (ans !== "next") break;
+  }
+  const found = log[log.length - 1] === "-> this one works";
+  dialog(found ? "Found the corner laser" : "Corner laser not found", `<p>${found ? "The app remembers which command worked. Send this to Claude so the height-from-camera feature can be built on it:" : "None of the guesses switched it on. Send this to Claude:"}</p>
+    <textarea readonly rows="8" style="width:100%;font:12px monospace">${log.join("\n")}</textarea>`, [["Copy and close", "copy", "primary"]]).then(a => { if (a === "copy") navigator.clipboard.writeText(log.join("\n")).catch(() => {}); });
+};
+
 async function takePhoto(){
   if (!status.connected) return toast("Connect to the laser first.", true);
   try {

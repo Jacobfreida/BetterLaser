@@ -154,6 +154,42 @@ class Machine:
             except Exception:
                 pass
 
+    # -- the fixed corner laser (Studio's "Quick measure") -----------------------
+    # A red laser fixed in the back right corner shines down at an angle; the lid camera sees
+    # where its spot lands, which moves with the material's height. The command that switches
+    # it on hasn't been seen in Studio yet, so these are guesses, tried one at a time by the
+    # app's "Corner laser test". All of them only switch a red pointer light.
+    CORNER_GUESSES = [("ir_led", 0), ("ir_led", 2), ("ir_led", 3), ("ir_led", None)]
+
+    def corner_laser_test(self, guess: int) -> dict:
+        """Photo with the laser off, then with guess `guess` switched on; both lid-camera JPEGs."""
+        typ, idx = self.CORNER_GUESSES[guess]
+        data_on = {"action": "on"} if idx is None else {"action": "on", "index": idx}
+        data_off = {"action": "off"} if idx is None else {"action": "off", "index": idx}
+        with self.lock:
+            d = self.need()
+            try:   # head out of the way, at home in the back left corner
+                d.request("/v1/laser-head/control", "POST", timeout=35,
+                          data={"action": "go_to", "waitTime": 30000, "f": HEAD_FEED, "x": 0, "y": 0})
+            except Exception:
+                pass
+            off = d.camera_snapshot("0")
+            reply, err = None, ""
+            try:
+                reply = d.request("/v1/peripheral/param", "PUT", params={"type": typ}, data=data_on, timeout=10)
+                time.sleep(0.4)
+                on = d.camera_snapshot("0")
+            except Exception as e:        # the machine refused this guess
+                err, on = str(e), None
+            finally:
+                try:
+                    d.request("/v1/peripheral/param", "PUT", params={"type": typ}, data=data_off, timeout=10)
+                except Exception:
+                    pass
+        label = f"PUT /v1/peripheral/param type={typ} " + json.dumps(data_on)
+        return {"guess": guess, "count": len(self.CORNER_GUESSES), "label": label, "reply": reply, "error": err,
+                "off": base64.b64encode(off).decode(), "on": base64.b64encode(on).decode() if on else None}
+
     def measure_preview(self, x: float, y: float, shift: float | None = None) -> dict:
         """Move the sensor over (x, y), switch on the head's red measuring laser and photograph
         it with the head camera (stream "1", Studio's captureLocalImage), so the user can see
@@ -476,6 +512,8 @@ class Handler(BaseHTTPRequestHandler):
             if p in ("/api/pause", "/api/stop"):
                 with MACHINE.lock:
                     return self._json(MACHINE.need().set_state(p.rsplit("/", 1)[1]) or {"ok": True})
+            if p == "/api/corner_laser":
+                return self._json(MACHINE.corner_laser_test(int(b.get("guess", 0))))
             if p == "/api/camera":
                 with MACHINE.lock:
                     jpg = MACHINE.need().camera_snapshot(str(b.get("stream", "0")))
