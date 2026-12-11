@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import struct
 import sys
 from functools import lru_cache
@@ -464,3 +465,58 @@ def list_fonts() -> list[dict]:
                 continue
     out.sort(key=lambda r: (r["family"].lower(), r["style"] != "Regular", r["style"]))
     return out
+
+
+_GENERIC = {"serif", "sansserif", "monospace", "cursive", "fantasy", "systemui", "uiserif",
+            "uisansserif", "uimonospace", "inherit", "initial", "unset"}
+_PLAIN = {"regular", "book", "normal", "roman", "plain", "medium"}
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def family_names(css_family: str) -> list[str]:
+    """CSS font-family list -> the specific (non-generic) names, quotes removed."""
+    out = []
+    for n in (css_family or "").split(","):
+        n = n.strip().strip("'\"").strip()
+        if n and _norm(n) not in _GENERIC:
+            out.append(n)
+    return out
+
+
+def match_font(css_family: str, weight=None, style: str | None = None) -> dict | None:
+    """Pick the installed font for an SVG/CSS font: family list, weight and style.
+
+    Tries each family in the list in order. Accepts family names ("Forte", "Arial") and
+    PostScript-style names from Illustrator ("Forte-Regular", "Arial-BoldMT"). Returns an
+    entry from list_fonts(), or None when none of the families is installed.
+    """
+    w = str(weight or "").lower()
+    want_bold = w in ("bold", "bolder") or (w.isdigit() and int(w) >= 600)
+    want_italic = (style or "").lower() in ("italic", "oblique")
+    installed = list_fonts()
+    for name in family_names(css_family):
+        key = _norm(name)
+        cands = [f for f in installed if _norm(f["family"]) == key]
+        if not cands:
+            # PostScript name: family followed by the style, e.g. ArialBoldMT, Forte-Regular
+            pre = [f for f in installed if _norm(f["family"]) and key.startswith(_norm(f["family"]))]
+            if pre:
+                longest = max(len(_norm(f["family"])) for f in pre)
+                cands = [f for f in pre if len(_norm(f["family"])) == longest]
+                rest = key[longest:]
+                want_bold = want_bold or "bold" in rest
+                want_italic = want_italic or "italic" in rest or "oblique" in rest
+        if not cands:
+            continue
+
+        def score(f):
+            words = re.findall(r"[a-z]+", f["style"].lower())
+            bold = "bold" in words
+            italic = "italic" in words or "oblique" in words
+            extra = [x for x in words if x not in ("bold", "italic", "oblique") and x not in _PLAIN]
+            return ((bold != want_bold) * 2 + (italic != want_italic) * 2 + len(extra), f["style"])
+        return min(cands, key=score)
+    return None

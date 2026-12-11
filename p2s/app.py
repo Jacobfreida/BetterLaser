@@ -540,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "nat_w": w, "nat_h": h})
             if p == "/api/settings":
                 s = load_settings(); s.update(b); save_settings(s); return self._json(s)
+            if p == "/api/svg_text":
+                return self._json(design.svg_text_paths(b.get("runs") or []))
             if p == "/api/import_xcs":
                 return self._json(xcs_to_design(b))
             if p == "/api/gcode":

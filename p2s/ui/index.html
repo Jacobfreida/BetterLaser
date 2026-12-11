@@ -1599,11 +1599,11 @@ F("importFile").onchange = async () => {
       if (r.focal != null && D.focal == null){ D.focal = r.focal; F("focal").value = r.focal; }
       if (r.rotary){ D.rotary = {...ROT_DEFAULT, ...D.rotary, ...r.rotary, diameter:r.rotary.diameter || (D.rotary && D.rotary.diameter) || null, on:true}; rotaryUI(); }
       toast(`Imported ${r.objects.length} shape(s) from ${file.name}` + (r.skipped.length ? `. Not supported yet: ${[...new Set(r.skipped)].join(", ")}` : ""));
-    } else importSVG(text, file.name);
+    } else await importSVG(text, file.name);
     render(); estimate();
   } catch(e){ toast("Import failed: " + e.message, true); }
 };
-function importSVG(text, name){
+async function importSVG(text, name){
   const doc = new DOMParser().parseFromString(text, "image/svg+xml"), root = doc.documentElement;
   if (root.nodeName !== "svg") throw new Error("not an SVG file");
   const host = document.createElementNS(SVGNS, "svg"); host.style.cssText = "position:absolute;left:-99999px;width:10px;height:10px";
@@ -1629,15 +1629,66 @@ function importSVG(text, name){
     }
     if (cur.length > 1) paths.push(cur);
   }
+  const runs = svgTextRuns(host, k), notes = [];
   host.remove();
-  if (!paths.length) throw new Error("no shapes found in the SVG");
+  let nText = 0;
+  if (runs.list.length){
+    try {
+      const r = await api("/api/svg_text", {runs:runs.list});
+      for (const q of r.paths) paths.push(q);
+      nText = runs.list.length - r.missing.length;
+      if (r.missing.length) notes.push(`text skipped, font not installed: ${r.missing.join(", ")}`);
+    } catch(e){ notes.push("text skipped: " + e.message); }
+  }
+  if (runs.textPath) notes.push("text on a path isn't supported yet");
+  if (!paths.length) throw new Error("no shapes found in the SVG" + (notes.length ? ` (${notes.join("; ")})` : ""));
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const p of paths) for (const [x, y] of p){ x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
   const local = paths.map(p => p.map(([x, y]) => [r3(x - x0), r3(y - y0)]));
   snapshot();
   const o = {id:uid(), type:"path", name, paths:local, nat_w:Math.max(x1 - x0, 0.01), nat_h:Math.max(y1 - y0, 0.01), x:20, y:20, w:r3(Math.max(x1 - x0, 0.01)), h:r3(Math.max(y1 - y0, 0.01)), rot:0, op:{mode:"score", ...DEFAULT_OP.score}};
   D.objects.push(o); setSel(o.id); inspector();
-  toast(`Imported ${name}: ${paths.length} path(s), ${r3(o.w)} × ${r3(o.h)} mm`);
+  toast(`Imported ${name}: ${paths.length} path(s)` + (nText ? ` including text` : "") + `, ${r3(o.w)} × ${r3(o.h)} mm` + (notes.length ? `. Note: ${notes.join("; ")}` : ""), notes.length > 0);
+}
+// Text in an imported SVG: one run per line (the <text>, or each <tspan> that sets its own x or y).
+// The browser works out where each line's anchor sits on the baseline; the app turns the letters
+// into outlines with the installed font, so the font must be on this computer.
+function svgTextRuns(host, k){
+  const list = [], rootM = host.getCTM();
+  let textPath = false;
+  const clean = (s, keep) => keep ? s.replace(/[\n\t]/g, " ") : s.replace(/\n/g, "").replace(/\t/g, " ").replace(/ +/g, " ").trim();
+  for (const t of host.querySelectorAll("text")){
+    if (t.closest("defs,clipPath,mask,symbol,marker,pattern")) continue;
+    if (t.querySelector("textPath")){ textPath = true; continue; }
+    let keep = false;
+    for (let a = t; a && a !== host; a = a.parentNode){ const v = a.getAttribute && a.getAttribute("xml:space"); if (v){ keep = v === "preserve"; break; } }
+    const groups = []; let cur = {el:t, parts:[]}; groups.push(cur);
+    const walk = node => { for (const c of node.childNodes){
+      if (c.nodeType === 3) cur.parts.push(c.data);
+      else if (c.nodeName === "tspan"){
+        if (c.hasAttribute("x") || c.hasAttribute("y")){ cur = {el:c, parts:[]}; groups.push(cur); }
+        walk(c);
+      }
+    } };
+    walk(t);
+    let m; try { m = t.getCTM(); } catch(_){ continue; } if (!m) continue;
+    const rel = rootM ? rootM.inverse().multiply(m) : m;
+    for (const g of groups){
+      const content = clean(g.parts.join(""), keep);
+      if (!content.trim()) continue;
+      const cs = getComputedStyle(g.el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      let p0, len = 0;
+      try { p0 = g.el.getStartPositionOfChar(0); len = g.el.getComputedTextLength(); } catch(_){ continue; }
+      const anchor = cs.textAnchor === "middle" || cs.textAnchor === "end" ? cs.textAnchor : "start";
+      // the browser may have drawn it in a stand-in font, so pass the anchor point, not the start
+      const x = p0.x + (anchor === "middle" ? len / 2 : anchor === "end" ? len : 0);
+      list.push({content, family:cs.fontFamily, weight:cs.fontWeight, style:cs.fontStyle,
+        size:parseFloat(cs.fontSize) || 16, letter_spacing:parseFloat(cs.letterSpacing) || 0,
+        x, y:p0.y, anchor, matrix:[rel.a * k, rel.b * k, rel.c * k, rel.d * k, rel.e * k, rel.f * k]});
+    }
+  }
+  return {list, textPath};
 }
 
 // ---------------------------------------------------------------- design payload + job

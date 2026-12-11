@@ -15,7 +15,10 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
 ## What it does
 - **Shapes:** rectangles, ellipses, lines (Shift snaps to 45°), polygons, stars, rounded
   rectangles and hearts, text from any installed TrueType font, imported SVG files,
-  and rectangles/circles from xTool .xcs projects.
+  and rectangles/circles from xTool .xcs projects. Text in an imported SVG is drawn with the
+  installed font it names (family names like `Forte` and Illustrator's names like `Forte-Regular`
+  both work); text in a font that isn't installed is skipped with a note, so convert it to paths
+  before exporting if the font isn't on this computer. Text on a path isn't supported yet.
 - **Material profiles:** the *Material* menu in the Laser panel holds your tested settings
   (power, speed, passes, air assist, line density, picture style) for each operation: Score,
   Cut, Fill and Image. Set an object up, click *Save…* and name the material; pick it on any

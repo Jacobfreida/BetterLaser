@@ -72,6 +72,43 @@ def text_geometry(t: dict):
     return paths, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
 
 
+def svg_text_paths(runs: list[dict]) -> dict:
+    """Outlines for text found in an imported SVG.
+
+    Each run is one line of text: {content, family (CSS list), weight, style, size and
+    letter_spacing (in the SVG's own units), x, y (the anchor point on the baseline, same
+    units), anchor ("start", "middle" or "end") and matrix [a, b, c, d, e, f], which maps
+    those units to bed mm}. Returns {"paths": closed polylines in mm, "fonts": {family: font
+    used}, "missing": families that aren't installed}.
+    """
+    paths, used, missing = [], {}, []
+    for r in runs:
+        text = r.get("content") or ""
+        if not text.strip():
+            continue
+        f = fonts.match_font(r.get("family", ""), r.get("weight"), r.get("style"))
+        if not f:
+            names = fonts.family_names(r.get("family", ""))
+            name = names[0] if names else (r.get("family") or "(no font named)")
+            if name not in missing:
+                missing.append(name)
+            continue
+        a, b, c, d, e, g = (float(v) for v in r.get("matrix") or (1, 0, 0, 1, 0, 0))
+        mm_per_unit = math.sqrt(abs(a * d - b * c)) or 1.0
+        size = float(r.get("size") or 16)
+        glyphs, width, _, _ = fonts.glyph_run(
+            text, f["path"], size, index=f["index"],
+            letter_spacing_mm=float(r.get("letter_spacing") or 0), tol=0.02 / mm_per_unit)
+        x0 = float(r.get("x") or 0) - {"middle": width / 2, "end": width}.get(r.get("anchor"), 0.0)
+        y0 = float(r.get("y") or 0)
+        for gx, _, conts in glyphs:
+            for cont in conts:
+                pts = [(x0 + gx + px, y0 + py) for px, py in cont]
+                paths.append([(round(a * x + c * y + e, 4), round(b * x + d * y + g, 4)) for x, y in pts])
+        used[r.get("family", "")] = f"{f['family']} {f['style']}".strip()
+    return {"paths": paths, "fonts": used, "missing": missing}
+
+
 def _font_of(t: dict):
     font = t.get("font") or ""
     path, _, idx = font.rpartition("|")
