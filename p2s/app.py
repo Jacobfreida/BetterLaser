@@ -19,7 +19,7 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import compat, bgc, design, fonts, gcode, timing, xcs
+from . import compat, bgc, design, fonts, gcode, plugins, timing, xcs
 from .device import P2S, DeviceError
 
 log = logging.getLogger("p2s.app")
@@ -509,6 +509,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(fonts.list_fonts())
             if self.path == "/api/settings":
                 return self._json(load_settings())
+            if self.path == "/api/plugins":
+                return self._json(plugins.listing())
             self._send(404, b"not found", "text/plain")
         except Exception as e:
             self._error(e)
@@ -540,6 +542,11 @@ class Handler(BaseHTTPRequestHandler):
                                    "nat_w": w, "nat_h": h})
             if p == "/api/settings":
                 s = load_settings(); s.update(b); save_settings(s); return self._json(s)
+            if p == "/api/plugins/reload":
+                fonts.list_fonts.cache_clear(); plugins.load(); return self._json(plugins.listing())
+            if p == "/api/plugins/run":
+                return self._json(plugins.run(b.get("id", ""), b.get("values") or {},
+                                              b.get("objects") or [], b.get("selection") or []))
             if p == "/api/svg_text":
                 return self._json(design.svg_text_paths(b.get("runs") or []))
             if p == "/api/import_xcs":

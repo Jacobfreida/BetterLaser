@@ -85,6 +85,12 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
   on/off, or click *Move to a point* and then the bed. *Show job start* parks the red pointer
   where the job will begin; *Trace job outline* runs it round the area the job covers, so you
   can line your part up before loading the job. The red pointer is coaxial with the beam.
+- **Plugins (puzzle-piece button on the left):** add-ons written in Python. Each plugin adds
+  actions with their own settings form; running one adds or changes objects as a single undo
+  step. Put your own in `%APPDATA%\p2s-tools\plugins` and press *Reload*. Three examples ship in
+  `plugins/` (grid of shapes, frame around the selection, name tags). How to write one:
+  [plugins/README.md](plugins/README.md). Plugins run with full access to your computer, so only
+  install ones you trust.
 - **Load job on laser** uploads it in the same binary format Studio uses. Then press **Start**
   on the machine. Pause and Stop are in the top bar.
 
@@ -122,6 +128,7 @@ offset, head position, camera calibration, both cameras) and saves `check.json`.
 - `p2s/app.py` + `p2s/ui/index.html`  the Workbench app
 - `p2s/design.py`  app design -> job; `p2s/fonts.py` TrueType text; `p2s/raster.py` fill/picture lines
 - `p2s/gcode.py`  P2S G-code; `p2s/bgc.py` binary format; `p2s/device.py` laser connection
+- `p2s/plugin_api.py`  what plugins use; `p2s/plugins.py` finds, loads and runs them; `plugins/` examples
 - `PROTOCOL.md`  everything learned about the P2S
 - `tests/`  `python tests/test_*.py` (a fake P2S stands in for the real one)
 

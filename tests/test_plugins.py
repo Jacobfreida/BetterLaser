@@ -1,0 +1,100 @@
+"""Plugins: loading (good, broken and empty files), parameters, running and the results."""
+import os, sys, tempfile
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+tmp = tempfile.mkdtemp()
+os.environ["APPDATA"] = tmp                  # the user's plugins folder goes here
+user = os.path.join(tmp, "p2s-tools", "plugins")
+os.makedirs(user)
+open(os.path.join(user, "mine.py"), "w").write('''
+from p2s.plugin_api import action, Number, Choice, Toggle, Text, PluginError
+
+@action("Spin", "Rotate the selection.", needs_selection=True,
+        params=[Number("angle", "Angle", 15, min=-360, max=360)])
+def spin(ctx, angle):
+    for o in ctx.selection:
+        ctx.update({"id": o["id"], "rot": (o.get("rot", 0) + angle) % 360})
+
+@action("Zigzag", params=[Number("n", "Teeth", 4, min=1, step=1), Toggle("close", "Close", False),
+                          Choice("mode", "Mode", ["score", "cut"]), Text("label", "Label", "z")])
+def zigzag(ctx, n, close, mode, label):
+    assert isinstance(n, int) and isinstance(close, bool)
+    pts = [(10 + i * 5, 10 + (i % 2) * 5) for i in range(2 * n + 1)]
+    ctx.add_path(pts, op={"mode": mode, "power": 42}, closed=close, name=label)
+
+@action("Refuse")
+def refuse(ctx):
+    raise PluginError("not today")
+
+@action("Delete all")
+def delete_all(ctx):
+    for o in ctx.objects:
+        ctx.remove(o)
+    ctx.message("gone")
+''')
+open(os.path.join(user, "broken.py"), "w").write("def broken(:\n")
+open(os.path.join(user, "empty.py"), "w").write("x = 1\n")
+open(os.path.join(user, "_helper.py"), "w").write("raise SystemExit('should be ignored')\n")
+
+from p2s import plugins
+L = plugins.listing()
+ids = {a["id"] for a in L["actions"]}
+assert {"mine.py:spin", "mine.py:zigzag", "mine.py:refuse", "mine.py:delete_all"} <= ids
+assert {"grid_of_shapes.py:grid", "frame_selection.py:frame", "name_tags.py:name_tags"} <= ids
+bad = {p["source"]: p["error"] for p in L["problems"]}
+assert "SyntaxError" in bad["broken.py"] and "No actions" in bad["empty.py"] and "_helper.py" not in bad
+zz = next(a for a in L["actions"] if a["id"] == "mine.py:zigzag")
+assert [p["kind"] for p in zz["params"]] == ["number", "toggle", "choice", "text"]
+
+objs = [{"id": "a", "type": "rect", "x": 10, "y": 20, "w": 30, "h": 10, "rot": 350},
+        {"id": "b", "type": "ellipse", "x": 100, "y": 100, "w": 20, "h": 20, "rot": 0}]
+
+# selection-only action: refused without a selection, updates only what's selected
+assert "Select" in plugins.run("mine.py:spin", {}, objs, [])["failed"]
+r = plugins.run("mine.py:spin", {"angle": "20"}, objs, ["a"])
+assert r["update"] == [{"id": "a", "rot": 10.0}] and not r["add"] and objs[0]["rot"] == 350
+
+# values are coerced; paths are placed by their bounding box, closed on request
+r = plugins.run("mine.py:zigzag", {"n": "3", "close": "true", "mode": "cut"}, objs, [])
+p = r["add"][0]
+assert p["type"] == "path" and (p["x"], p["y"], p["w"], p["h"]) == (10, 10, 30, 5)
+assert p["paths"][0][0] == p["paths"][0][-1] and p["op"] == {"mode": "cut", "power": 42}
+assert r["select"] == [p["id"]]
+
+# bad values and PluginError give a plain message; other exceptions give a traceback
+assert "at least 1" in plugins.run("mine.py:zigzag", {"n": 0}, objs, [])["failed"]
+assert "pick one" in plugins.run("mine.py:zigzag", {"mode": "laser"}, objs, [])["failed"]
+assert plugins.run("mine.py:refuse", {}, objs, []) == {"failed": "not today"}
+open(os.path.join(user, "mine.py"), "a").write('''
+@action("Crash")
+def crash(ctx):
+    return 1 / 0
+''')
+plugins.load()
+r = plugins.run("mine.py:crash", {}, objs, [])
+assert "ZeroDivisionError" in r["failed"] and "mine.py" in r["detail"]
+r = plugins.run("mine.py:delete_all", {}, objs, [])
+assert sorted(r["remove"]) == ["a", "b"] and r["messages"] == ["gone"]
+
+# the examples
+r = plugins.run("grid_of_shapes.py:grid", {"rows": 2, "cols": 3, "shape": "rounded", "op": "cut"}, [], [])
+assert len(r["add"]) == 6 and all(o["type"] == "rect" and o["corners"]["style"] == "round" for o in r["add"])
+r = plugins.run("frame_selection.py:frame", {"margin": 5, "radius": 0}, objs, ["a", "b"])
+f = r["add"][0]
+ctx = plugins.Context(objs, [])
+x0, y0, x1, y1 = ctx.bounds(objs)
+assert abs(f["x"] - (x0 - 5)) < 1e-6 and abs(f["w"] - (x1 - x0 + 10)) < 1e-6
+from p2s import fonts
+fam = next((f["family"] for f in fonts.list_fonts() if f["family"] == "DejaVu Sans"),
+           fonts.list_fonts()[0]["family"] if fonts.list_fonts() else None)
+if fam:
+    r = plugins.run("name_tags.py:name_tags", {"names": "Ava\nA very long name indeed", "font": fam,
+                                               "width": 60, "height": 20}, [], [])
+    texts = [o for o in r["add"] if o["type"] == "text"]
+    tags = [o for o in r["add"] if o["type"] == "rect"]
+    assert len(texts) == 2 and len(tags) == 2
+    for t, tag in zip(texts, tags):        # every name stays inside its tag
+        assert tag["x"] < t["x"] and t["x"] + t["w"] < tag["x"] + tag["w"]
+        assert tag["y"] < t["y"] and t["y"] + t["h"] < tag["y"] + tag["h"]
+print("plugins ok")
