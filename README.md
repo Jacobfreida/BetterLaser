@@ -76,6 +76,10 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
 - **Mirror:** *Mirror ↔* and *Mirror ↕* at the top of the object panel (or Shift+H / Shift+V) flip
   shapes, text, imported shapes and pictures, e.g. to engrave on the back of glass or acrylic. With
   several objects selected they mirror as a group. Mirroring again undoes it.
+- **Objects inside objects:** a click picks the smallest object under the pointer, so text inside a
+  frame or a hole inside a part can always be clicked, whichever was drawn first. Click an empty
+  part of the frame (or its edge) to pick the frame. Alt+click steps through everything under
+  the pointer.
 - **Selecting several objects:** Ctrl+click (Cmd+click on a Mac) adds an object to the selection
   or takes it out; Ctrl+A selects everything. Drag any of them to move them together (snap uses
   the box around the group), and arrow keys, Delete and Ctrl+D work on all. The Laser panel then

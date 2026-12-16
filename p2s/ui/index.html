@@ -629,9 +629,11 @@ svg.addEventListener("pointerdown", ev => {
   if (tool === "rect" || tool === "ellipse" || tool === "shape" || tool === "line"){ if (snapOn(ev)) p = snapPt(p); guides = []; drag = {kind:"draw", x0:p.x, y0:p.y, x1:p.x, y1:p.y}; return; }
   if (tool === "text"){ addText(p.x, p.y); setTool("select"); return; }
   if (handle && sel && !multi()){ const o = obj(sel); snapshot(); drag = {kind: handle === "rot" ? "rot" : "resize", handle, o, start:clone(o), p0:p}; return; }
-  const gEl = ev.target.closest && ev.target.closest("[data-id]");
-  if (gEl){
-    const id = gEl.getAttribute("data-id");
+  const hits = objectsAt(ev);
+  if (hits.length){
+    let id = hits[0];
+    if (ev.altKey && sel && hits.includes(sel)) id = hits[(hits.indexOf(sel) + 1) % hits.length];   // Alt+click: the next one down
+    else if (multi() && !(ev.ctrlKey || ev.metaKey)) id = hits.find(h => selIds.includes(h)) || id;  // keep dragging the group
     if (ev.ctrlKey || ev.metaKey){
       // Ctrl/Cmd+click: add to or take out of the selection
       if (selIds.includes(id)){ selIds = selIds.filter(x => x !== id); sel = selIds[selIds.length - 1] || null; inspector(); render(); return; }
@@ -648,6 +650,20 @@ svg.addEventListener("pointerdown", ev => {
   inspector(); render();
   drag = {kind:"pan", sx:ev.clientX, sy:ev.clientY, v:{...view}};
 });
+// Every object under the pointer, smallest first: something inside a bigger shape (text in a
+// frame, a hole in a part) gets picked before the shape around it, whatever order they were drawn.
+// Same size: the one drawn on top first.
+function objectsAt(ev){
+  const ids = [];
+  for (const e of document.elementsFromPoint(ev.clientX, ev.clientY)){
+    const g = e.closest && e.closest("[data-id]");
+    if (!g || !svg.contains(g)) continue;
+    const id = g.getAttribute("data-id");
+    if (!ids.includes(id) && obj(id)) ids.push(id);
+  }
+  const area = id => { const o = obj(id); return Math.abs(o.w * o.h); };
+  return ids.sort((a, b) => area(a) - area(b));
+}
 svg.addEventListener("pointermove", ev => {
   if (!drag) return;
   let p = screenToMm(ev);
