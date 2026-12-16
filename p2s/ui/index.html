@@ -302,6 +302,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
     <div class="grid2" style="margin-top:10px">
       <label class="f"><span id="powerLbl">Power (%)</span><input id="lpower" type="number" min="1" max="100" step="1"></label>
       <label class="f">Speed (mm/s)<input id="lspeed" type="number" min="1" max="1000" step="1"></label>
+      <p class="muted hidden" id="rotSpeedNote" style="grid-column:1/3;margin:-4px 0 0;font-size:12px"></p>
       <label class="f" id="minPowerF">Min power (%)<input id="lminpower" type="number" min="0" max="100" step="1"></label>
       <label class="f">Passes<input id="lpasses" type="number" min="1" max="50" step="1"></label>
       <label class="f">Air assist (%)<input id="lair" type="number" min="0" max="100" step="5"></label>
@@ -326,6 +327,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
         <label class="f" style="grid-column:1/3">Line up by<select id="rotAlign">
           <option value="center">Centre of the design (put the object's centre line on top)</option>
           <option value="edge">Edge on the rotary line (like xTool Studio)</option></select></label>
+        <label class="f" style="grid-column:1/3" title="Score and Cut lines run no faster than this while the rotary is on: slower corners jerk the object less, so it's less likely to slip. Each shape's own speed is kept for the flat bed. Leave blank for no limit.">Max outline speed on the rotary (mm/s)<input id="rotVmax" type="number" min="1" max="1000" step="1" placeholder="No limit"></label>
         <label class="f">Laser line Y (mm)<input id="rotY" type="number" min="0" max="305" step="0.5"></label>
         <button class="btn" id="rotPick" style="align-self:end" title="Click the top line of the object on the bed or camera picture">Set on bed</button>
         <button class="btn small" id="rotSnap" style="grid-column:1/3" title="Move the design so its centre sits on the laser line, to check it against the camera picture">Move design onto the laser line</button>
@@ -384,7 +386,7 @@ let D = {focal:null, fan_gear:3, purifier_gear:4, objects:[]};
 // line at Y = axis_y. Everything drawn above that line (toward the back of the machine,
 // as in Studio) is wrapped onto the surface: a shape d mm above the line is engraved
 // d mm further round the object.
-const ROT_DEFAULT = {on:false, type:"roller", diameter:null, axis_y:125, align:"center"};
+const ROT_DEFAULT = {on:false, type:"roller", diameter:null, axis_y:125, align:"center", max_speed:50};
 const ROT_X0 = 50, ROT_X1 = 550;           // the rotary's working length (Studio's limits)
 const rotary = () => (D.rotary && D.rotary.on) ? D.rotary : null;
 const circumference = () => { const r = rotary(); return r && r.diameter > 0 ? Math.PI * r.diameter : null; };
@@ -909,6 +911,10 @@ function inspectorValues(){
   $("#imodeF").classList.toggle("hidden", m !== "image"); $("#minPowerF").classList.toggle("hidden", !gray);
   $("#powerLbl").textContent = gray ? "Max power (%)" : "Power (%)";
   for (const id of ["lpower","lspeed","lpasses","lair","ldensity","lminpower"]) F(id).disabled = m === "off";
+  const lim = rotary() && (m === "score" || m === "cut") ? rotary().max_speed : null;
+  const capped = lim && (op.speed || 0) > lim;
+  F("rotSpeedNote").classList.toggle("hidden", !capped);
+  if (capped) F("rotSpeedNote").textContent = `On the rotary this runs at ${lim} mm/s (the rotary's outline limit).`;
 }
 // Number fields in the side panel. The edit belongs to the object that was selected when the
 // field got focus, so clicking another object (or the bed) mid-edit can't send it elsewhere.
@@ -1985,7 +1991,8 @@ function payload(){
   const focal = parseFloat(F("focal").value);
   const out = {focal:isFinite(focal) ? focal : null, fan_gear:D.fan_gear, purifier_gear:D.purifier_gear, objects:objs};
   const r = rotary();
-  if (r) out.rotary = {type:r.type, diameter:r.diameter > 0 ? r.diameter : null, axis_y:r.axis_y, align:r.align || "center"};
+  if (r) out.rotary = {type:r.type, diameter:r.diameter > 0 ? r.diameter : null, axis_y:r.axis_y, align:r.align || "center",
+                       max_speed:r.max_speed === undefined ? ROT_DEFAULT.max_speed : r.max_speed};
   if (resumeOn()) out.resume = {id:resume.id, y:resume.y};
   return out;
 }
@@ -2139,6 +2146,8 @@ function rotaryUI(){
   const r = D.rotary;
   F("rotOn").checked = !!r.on; F("rotFields").classList.toggle("hidden", !r.on);
   if (!r.align) r.align = "center";
+  if (r.max_speed === undefined) r.max_speed = ROT_DEFAULT.max_speed;      // projects saved before the limit existed
+  F("rotVmax").value = r.max_speed ?? "";
   F("rotType").value = r.type; F("rotDia").value = r.diameter ?? ""; F("rotY").value = r.axis_y; F("rotAlign").value = r.align;
   F("rotSnap").classList.toggle("hidden", r.align !== "center");
   const c = circumference();
@@ -2155,10 +2164,11 @@ function rotaryChanged(){
   const r = D.rotary, d = parseFloat(F("rotDia").value), y = parseFloat(F("rotY").value);
   r.on = F("rotOn").checked; r.type = F("rotType").value; r.align = F("rotAlign").value;
   r.diameter = isFinite(d) && d > 0 ? d : null;
+  const v = parseFloat(F("rotVmax").value); r.max_speed = isFinite(v) && v > 0 ? Math.min(1000, v) : null;
   if (isFinite(y)) r.axis_y = Math.min(BED_H, Math.max(0, y));
-  rotaryUI(); fitView(); estimate(); autosave();
+  rotaryUI(); fitView(); inspectorValues(); estimate(); autosave();
 }
-for (const id of ["rotOn", "rotType", "rotDia", "rotY", "rotAlign"]) F(id).addEventListener("change", rotaryChanged);
+for (const id of ["rotOn", "rotType", "rotDia", "rotY", "rotAlign", "rotVmax"]) F(id).addEventListener("change", rotaryChanged);
 F("rotSnap").onclick = () => {
   const e = designExtent(); if (!e) return toast("Nothing to move yet.");
   snapshot(); const dy = r3(D.rotary.axis_y - (e[0] + e[1]) / 2);

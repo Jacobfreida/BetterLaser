@@ -147,3 +147,19 @@ P = sorted((round(x, 6), round(y, 6)) for q in design.place(*design.local_geomet
 Q = sorted((round(x, 6), round(y, 6)) for q in design.place(*design.local_geometry(plain), plain) for x, y in q)
 assert P == Q                     # mirrored both ways = turned half way round
 print("mirror ok")
+
+# rotary outline speed limit: Score/Cut slowed to the limit, fills and slower lines untouched,
+# no limit on the flat bed
+def _job(rot):
+    d = {"objects": [
+        {"id": "s", "type": "rect", "x": 10, "y": 100, "w": 30, "h": 20, "rot": 0, "op": {"mode": "score", "power": 15, "speed": 150}},
+        {"id": "c", "type": "rect", "x": 50, "y": 100, "w": 30, "h": 20, "rot": 0, "op": {"mode": "cut", "power": 80, "speed": 15}},
+        {"id": "f", "type": "rect", "x": 90, "y": 100, "w": 30, "h": 20, "rot": 0, "op": {"mode": "fill", "power": 30, "speed": 300}}]}
+    if rot is not None:
+        d["rotary"] = rot
+    return {e.id: e.speed for e in design.build_job(d).elements}
+assert _job({"type": "roller", "axis_y": 110, "max_speed": 50}) == {"s": 50, "c": 15, "f": 300}
+assert _job({"type": "roller", "axis_y": 110, "max_speed": None}) == {"s": 150, "c": 15, "f": 300}
+assert _job({"type": "roller", "axis_y": 110}) == {"s": 150, "c": 15, "f": 300}
+assert _job(None) == {"s": 150, "c": 15, "f": 300}
+print("rotary speed limit ok")

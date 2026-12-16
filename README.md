@@ -69,7 +69,9 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
   red measuring laser on, circles the dot, and lets you nudge it onto your part before measuring.
 - **Rotary (RA2, 4-pin port):** tick *Rotary attachment* in the Job panel, choose rollers or
   chuck, enter the object's diameter and click *Set on bed* on the object's top line (the laser
-  line). By default the **centre** of the design is engraved on the top of the object and half of
+  line). *Max outline speed on the rotary* (default 50 mm/s, blank for no limit) slows Score and
+  Cut lines while the rotary is on, so corners don't jerk the object on the rollers; each shape
+  keeps its own speed for the flat bed. By default the **centre** of the design is engraved on the top of the object and half of
   it wraps each way, so you line up the object's centre line with the laser instead of guessing
   from the top edge as Studio does. *Line up by: Edge* keeps Studio's behaviour. One full turn is
   shown on the bed. Rotary projects from Studio (.xcs) import with their settings.

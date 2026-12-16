@@ -7,6 +7,7 @@ A design is plain JSON (also the app's project file format):
   "fan_gear": 3, "purifier_gear": 4,
   "resume": {"id": "<object id>", "y": 123.4},   # optional: finish a job that stopped part way
   "rotary": {"type": "roller" | "chuck", "diameter": 80, "axis_y": 125,   # optional, RA2
+             "max_speed": 50,      # optional: Score/Cut lines no faster than this (mm/s)
              "align": "center" | "edge"},   # centre of the design or Studio's edge on the line
   "objects": [
     {"id": "...", "type": "rect" | "ellipse" | "text" | "image" | "path",
@@ -385,6 +386,13 @@ def build_job(design: dict) -> Job:
                "axis_y": float(rot.get("axis_y", 125)), "align": rot.get("align", "center")}
         if rot["type"] == "chuck" and not rot["diameter"]:
             raise DesignError("Chuck mode needs the object's diameter.")
+        # Score/Cut lines on the rotary: no faster than the limit, so corners don't jerk the
+        # object round on the rollers (fills and pictures keep their own speed)
+        vmax = float(design["rotary"].get("max_speed") or 0)
+        if vmax > 0:
+            for e in elements:
+                if e.processing_type in ("VECTOR_ENGRAVING", "VECTOR_CUTTING") and e.speed > vmax:
+                    e.speed = vmax
     return Job(mode="LASER_CYLINDER" if rot else "HONEYCOMB_PANEL", material=0 if rot else None,
                thickness=None,
                focal_len=float(design["focal"]) if design.get("focal") is not None else None,
