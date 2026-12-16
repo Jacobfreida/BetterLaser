@@ -52,3 +52,18 @@ assert all(p[0] == p[-1] for p in r2["paths"])
 r3 = design.svg_text_paths([{**run, "family": "'Forte', cursive"}])
 assert r3["paths"] == [] and r3["missing"] == ["Forte"]
 print("svg text ok")
+
+# font previews: the app serves only installed fonts, and a face inside a .ttc comes out standalone
+import struct as _st
+assert fonts.face_bytes("/etc/passwd|0") is None and fonts.face_bytes("") is None
+plain = next(f for f in installed if not f["path"].lower().endswith(".ttc"))
+assert fonts.face_bytes(plain["id"]) == open(plain["path"], "rb").read()
+for f in [f for f in installed if f["path"].lower().endswith(".ttc")][:3]:
+    b = fonts.face_bytes(f["id"])
+    assert b[:4] in (b"\x00\x01\x00\x00", b"OTTO", b"true")
+    n = _st.unpack(">H", b[4:6])[0]
+    for k in range(n):                          # every table points inside the new file
+        tag, _, off, ln = _st.unpack(">4sIII", b[12 + 16 * k:28 + 16 * k])
+        assert off % 4 == 0 and off + ln <= len(b)
+    assert fonts._quick_names(__import__("io").BytesIO(b), 0)[:2] == (f["family"], f["style"])
+print("font files ok")

@@ -507,6 +507,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(MACHINE.status())
             if self.path == "/api/fonts":
                 return self._json(fonts.list_fonts())
+            if self.path.startswith("/api/fontfile?"):
+                from urllib.parse import parse_qs, urlsplit
+                fid = (parse_qs(urlsplit(self.path).query).get("id") or [""])[0]
+                body = fonts.face_bytes(fid)
+                if body is None:
+                    return self._send(404, b"no such font", "text/plain")
+                self.send_response(200)
+                self.send_header("Content-Type", "font/ttf")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "max-age=86400")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/api/settings":
                 return self._json(load_settings())
             if self.path == "/api/plugins":

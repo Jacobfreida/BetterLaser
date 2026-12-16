@@ -73,6 +73,19 @@ section{padding:12px 14px;border-bottom:1px solid var(--line)}
 section h2{font-size:15px;font-weight:600;margin:0 0 10px}
 .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 10px}
 label.f{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--ink2)}
+.fontbtn{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius);background:#fff;color:var(--ink);text-align:left;cursor:pointer;min-width:0}
+.fontbtn span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:17px;line-height:24px}
+.fontbtn svg{flex:none;color:var(--ink2)}
+#fontPop{position:fixed;z-index:60;background:#fff;border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 8px 28px rgba(20,24,28,.22);display:flex;flex-direction:column;overflow:hidden}
+#fontPop input{margin:8px;padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius);font-size:14px}
+#fontList{overflow-y:auto;flex:1;padding-bottom:4px}
+.fontrow{display:flex;align-items:baseline;gap:10px;padding:5px 10px;cursor:pointer}
+.fontrow .fp{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:19px;line-height:30px;color:var(--ink);opacity:.25;transition:opacity .12s}
+.fontrow .fp.loaded{opacity:1}
+.fontrow .fn{flex:none;max-width:36%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--ink3)}
+.fontrow.act{background:#EEF2F6}.fontrow.cur .fn{color:var(--ink);font-weight:600}
+.fontrow.cur .fn::before{content:"✓ "}
+#fontEmpty{padding:12px;color:var(--ink3);font-size:13px}
 label.f input,label.f select,label.f textarea{width:100%;padding:6px 7px;border:1px solid var(--line);border-radius:var(--radius);background:#fff;color:var(--ink);font-size:14px;min-width:0}
 label.f textarea{resize:vertical;min-height:54px}
 .row{display:flex;gap:8px;align-items:center}
@@ -238,7 +251,8 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
       <div id="textFields" class="hidden" style="margin-top:12px">
         <label class="f">Text<textarea id="ttext" rows="2"></textarea></label>
         <div class="grid2" style="margin-top:8px">
-          <label class="f" style="grid-column:1/3">Font<select id="tfont"></select></label>
+          <div class="f" style="grid-column:1/3"><span>Font</span><select id="tfont" hidden></select>
+            <button type="button" class="fontbtn" id="tfontBtn" aria-haspopup="listbox" title="Choose a font: each one is shown in its own style. Type to search."><span id="tfontName">…</span><svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button></div>
           <label class="f">Size (mm)<input id="tsize" type="number" min="1" step="0.5"></label>
           <label class="f">Align<select id="talign"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
           <label class="chk" id="tboxF" style="grid-column:1/3" title="Long text breaks onto new lines to fit the box. Drag the box's sides (or type W) to set the width; Size sets the letter height.">
@@ -870,7 +884,7 @@ function inspector(){
     const w = o.text.wrap || {}; ws.value = w.target || ""; F("tside").value = w.side || "outside"; F("tgap").value = w.gap ?? 1; F("tshift").value = w.shift || 0;
     for (const e of document.querySelectorAll(".wrapF")) e.classList.toggle("hidden", !wrapped);
   }
-  if (o.type === "text"){ F("ttext").value = o.text.content; F("tfont").value = o.text.font; F("tsize").value = o.text.size; F("talign").value = o.text.align || "left"; }
+  if (o.type === "text"){ F("ttext").value = o.text.content; F("tfont").value = o.text.font; fontBtnUI(); F("tsize").value = o.text.size; F("talign").value = o.text.align || "left"; }
   if (o.type === "image") F("iuncrop").classList.toggle("hidden", !o.crop);
   if (o.type === "image"){ const a = o.adj || {}; F("ibright").value = a.brightness || 0; F("icontrast").value = a.contrast || 0; F("igamma").value = a.gamma || 1; F("iinvert").checked = !!a.invert; const pc = procCache.get(o.id); $("#imgprev").src = pc ? pc.url : ""; mirrorUI(); }
   for (const b of document.querySelectorAll("#modes button")){
@@ -1377,8 +1391,101 @@ async function loadFonts(){
   try { fonts = await api("/api/fonts"); } catch(e) { fonts = []; }
   const s = F("tfont"); s.innerHTML = "";
   if (!fonts.length){ s.innerHTML = "<option value=''>No TrueType fonts found</option>"; return; }
-  for (const f of fonts){ const op = document.createElement("option"); op.value = f.id; op.textContent = f.style && f.style !== "Regular" ? `${f.family} ${f.style}` : f.family; s.append(op); }
+  for (const f of fonts){ const op = document.createElement("option"); op.value = f.id; op.textContent = fontLabel(f); s.append(op); }
+  fontRows = null; fontBtnUI();
 }
+// ---------------------------------------------------------------- font picker
+// The menu shows each font in its own letters. The app serves the real font files (the ones the
+// text is engraved with) and only those scrolled into view are loaded.
+const fontLabel = f => f.style && f.style !== "Regular" ? `${f.family} ${f.style}` : f.family;
+const fontFaces = new Map();
+let fontRows = null, fontObs = null;
+function applyFace(id, el){
+  const f = fonts.find(x => x.id === id); if (!f) return;
+  let rec = fontFaces.get(id);
+  if (!rec){
+    rec = {name:"blf" + fontFaces.size};
+    fontFaces.set(id, rec);
+    const ff = new FontFace(rec.name, `url("/api/fontfile?id=${encodeURIComponent(id)}")`);
+    rec.ready = ff.load().then(x => { document.fonts.add(x); return true; }).catch(() => false);
+  }
+  rec.ready.then(ok => {
+    // a font the browser can't read falls back to asking for it by name
+    el.style.fontFamily = ok ? `"${rec.name}", system-ui, sans-serif` : `"${f.family}", system-ui, sans-serif`;
+    el.classList.add("loaded");
+  });
+}
+function fontBtnUI(){
+  const n = F("tfontName"), f = fonts.find(x => x.id === F("tfont").value);
+  F("tfontBtn").disabled = !fonts.length;
+  if (!f){ n.textContent = fonts.length ? "Choose a font" : "No TrueType fonts found"; n.style.fontFamily = ""; return; }
+  n.textContent = fontLabel(f); n.title = fontLabel(f); applyFace(f.id, n);
+}
+function closeFontPicker(){ const p = $("#fontPop"); if (p) p.remove(); if (fontObs){ fontObs.disconnect(); fontObs = null; } }
+function openFontPicker(){
+  if ($("#fontPop")){ closeFontPicker(); return; }
+  const btn = F("tfontBtn"), r = btn.getBoundingClientRect(), cur = F("tfont").value;
+  const pop = document.createElement("div"); pop.id = "fontPop";
+  pop.innerHTML = `<input id="fontSearch" placeholder="Search ${fonts.length} fonts" autocomplete="off"><div id="fontList" role="listbox"></div>`;
+  const below = innerHeight - r.bottom - 12, above = r.top - 12, up = below < 320 && above > below;
+  const h = Math.min(460, Math.max(220, up ? above : below));
+  // wider than the panel: it opens leftwards over the bed, lined up with the button's right edge
+  const w = Math.min(Math.max(r.width, 460), innerWidth - 16);
+  Object.assign(pop.style, {left:Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px", width:w + "px", height:h + "px",
+    top:(up ? r.top - h - 4 : r.bottom + 4) + "px"});
+  document.body.append(pop);
+  const list = $("#fontList"), search = $("#fontSearch");
+  if (!fontRows) fontRows = fonts.map(f => {
+    const row = document.createElement("div"); row.className = "fontrow"; row.dataset.id = f.id; row.setAttribute("role", "option");
+    const fp = document.createElement("span"); fp.className = "fp"; fp.textContent = fontLabel(f);
+    const fn = document.createElement("span"); fn.className = "fn"; fn.textContent = fontLabel(f);
+    row.append(fp, fn); row.title = fontLabel(f); return row;
+  });
+  fontObs = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting){ applyFace(e.target.dataset.id, e.target.firstChild); fontObs.unobserve(e.target); } },
+    {root:list, rootMargin:"300px 0px"});
+  let shown = [], act = -1;
+  const setAct = (i, scroll) => {
+    if (shown[act]) shown[act].classList.remove("act");
+    act = Math.max(0, Math.min(shown.length - 1, i));
+    if (shown[act]){ shown[act].classList.add("act"); if (scroll) shown[act].scrollIntoView({block:scroll}); }
+  };
+  const filter = () => {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    shown = fontRows.filter(row => { const t = row.title.toLowerCase(); return words.every(w => t.includes(w)); });
+    list.replaceChildren(...shown);
+    if (!shown.length){ const e = document.createElement("div"); e.id = "fontEmpty"; e.textContent = "No font matches"; list.append(e); }
+    for (const row of shown){ row.classList.toggle("cur", row.dataset.id === cur); row.classList.remove("act"); if (!row.firstChild.classList.contains("loaded")) fontObs.observe(row); }
+    act = -1;
+    const at = words.length ? 0 : shown.findIndex(row => row.dataset.id === cur);
+    setAct(at < 0 ? 0 : at, words.length ? "nearest" : "center");
+  };
+  const choose = id => {
+    closeFontPicker(); btn.focus();
+    if (!id || id === F("tfont").value) return;
+    F("tfont").value = id; fontBtnUI();
+    F("tfont").dispatchEvent(new Event("change"));
+  };
+  list.onclick = ev => { const row = ev.target.closest(".fontrow"); if (row) choose(row.dataset.id); };
+  list.onpointermove = ev => { const row = ev.target.closest(".fontrow"); if (row && shown.indexOf(row) !== act) setAct(shown.indexOf(row)); };
+  search.oninput = filter;
+  search.onkeydown = ev => {
+    const page = Math.max(1, Math.floor(list.clientHeight / 40));
+    const moves = {ArrowDown:1, ArrowUp:-1, PageDown:page, PageUp:-page};
+    if (moves[ev.key]){ ev.preventDefault(); setAct(act + moves[ev.key], "nearest"); }
+    else if (ev.key === "Home" && !search.value){ ev.preventDefault(); setAct(0, "nearest"); }
+    else if (ev.key === "End" && !search.value){ ev.preventDefault(); setAct(shown.length - 1, "nearest"); }
+    else if (ev.key === "Enter"){ ev.preventDefault(); if (shown[act]) choose(shown[act].dataset.id); }
+    else if (ev.key === "Escape"){ ev.preventDefault(); ev.stopPropagation(); closeFontPicker(); btn.focus(); }
+  };
+  filter();
+  search.focus();
+}
+F("tfontBtn").onclick = ev => { ev.preventDefault(); openFontPicker(); };
+F("tfontBtn").onkeydown = ev => { if (ev.key === "ArrowDown" || ev.key === "ArrowUp"){ ev.preventDefault(); openFontPicker(); } };
+document.addEventListener("pointerdown", ev => { const p = $("#fontPop"); if (p && !p.contains(ev.target) && !F("tfontBtn").contains(ev.target)) closeFontPicker(); }, true);
+addEventListener("resize", closeFontPicker);
+// the menu is pinned to the window, so scrolling the panel underneath closes it
+document.addEventListener("scroll", ev => { const p = $("#fontPop"); if (p && !p.contains(ev.target)) closeFontPicker(); }, true);
 function defaultFont(){ const pref = ["Arial","Segoe UI","Calibri","DejaVu Sans","Liberation Sans"]; for (const n of pref){ const f = fonts.find(f => f.family === n && /regular|normal|book/i.test(f.style)); if (f) return f.id; } return fonts[0] ? fonts[0].id : ""; }
 const isBoxText = o => !!(o && o.type === "text" && o.text && o.text.box_width && !isWrapped(o));
 // Text with nothing to draw (all deleted, or only spaces) has no size. Keep the box as it was

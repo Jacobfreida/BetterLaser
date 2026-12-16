@@ -520,3 +520,30 @@ def match_font(css_family: str, weight=None, style: str | None = None) -> dict |
             return ((bold != want_bold) * 2 + (italic != want_italic) * 2 + len(extra), f["style"])
         return min(cands, key=score)
     return None
+
+
+def face_bytes(font_id: str) -> bytes | None:
+    """The font file for one installed face, for showing previews in the app.
+
+    Only fonts from list_fonts() are served (never an arbitrary path). A face inside a .ttc
+    collection is copied out into a standalone font, since browsers can't pick a face from a
+    collection.
+    """
+    f = next((x for x in list_fonts() if x["id"] == font_id), None)
+    if not f:
+        return None
+    with open(f["path"], "rb") as fh:
+        data = fh.read()
+    if data[:4] != b"ttcf":
+        return data
+    base = struct.unpack(">I", data[12 + 4 * f["index"]:16 + 4 * f["index"]])[0]
+    flavor, n = data[base:base + 4], struct.unpack(">H", data[base + 4:base + 6])[0]
+    recs = [struct.unpack(">4sIII", data[base + 12 + 16 * k: base + 28 + 16 * k]) for k in range(n)]
+    es = max(k for k in range(16) if (1 << k) <= n)
+    head = flavor + struct.pack(">HHHH", n, (1 << es) * 16, es, n * 16 - (1 << es) * 16)
+    off = 12 + 16 * n
+    table_dir, body = b"", b""
+    for tag, chk, toff, ln in recs:
+        table_dir += struct.pack(">4sIII", tag, chk, off + len(body), ln)
+        body += data[toff:toff + ln] + b"\0" * (-ln % 4)
+    return head + table_dir + body
