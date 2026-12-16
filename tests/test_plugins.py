@@ -97,4 +97,22 @@ if fam:
     for t, tag in zip(texts, tags):        # every name stays inside its tag
         assert tag["x"] < t["x"] and t["x"] + t["w"] < tag["x"] + tag["w"]
         assert tag["y"] < t["y"] and t["y"] + t["h"] < tag["y"] + tag["h"]
+# topographic lines: everything stays inside the shape, same seed gives the same map
+import math
+ell = {"id": "e", "type": "ellipse", "x": 10, "y": 10, "w": 120, "h": 80, "rot": 30}
+for terrain in ("hills", "island", "ridges"):
+    r1 = plugins.run("topo_lines.py:topo_lines", {"seed": 9, "terrain": terrain, "lines": 8}, [ell], ["e"])
+    r2 = plugins.run("topo_lines.py:topo_lines", {"seed": 9, "terrain": terrain, "lines": 8}, [ell], ["e"])
+    t = r1["add"][0]
+    assert t["type"] == "path" and t["paths"] and t["paths"] == r2["add"][0]["paths"]
+    cx, cy, a = 70, 50, math.radians(-30)
+    for q in t["paths"]:
+        for x, y in q:
+            dx, dy = t["x"] + x - cx, t["y"] + y - cy
+            u, v = dx * math.cos(a) - dy * math.sin(a), dx * math.sin(a) + dy * math.cos(a)
+            assert (u / 60) ** 2 + (v / 40) ** 2 <= 1.01, (terrain, u, v)
+assert "Select" in plugins.run("topo_lines.py:topo_lines", {}, [ell], [])["failed"]
+line = {"id": "l", "type": "path", "x": 0, "y": 0, "w": 10, "h": 0.01, "nat_w": 10, "nat_h": 0.01, "rot": 0, "paths": [[[0, 0], [10, 0]]]}
+r = plugins.run("topo_lines.py:topo_lines", {}, [line], ["l"])
+assert not r["add"] and "closed shape" in r["messages"][0]
 print("plugins ok")

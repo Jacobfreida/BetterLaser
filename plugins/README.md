@@ -102,6 +102,9 @@ that message. Any other exception shows the error and traceback, with a button t
 
 - `grid_of_shapes.py`: a generator. Rows and columns of circles or squares.
 - `frame_selection.py`: works on the selection. A cut frame around whatever is selected.
+- `topo_lines.py`: fills the selected shape (or text) with topographic contour lines, clipped to
+  the shape's edge. Choose rolling hills, an island that rises from the edge, or ridges. A seed
+  number brings back the same map.
 - `name_tags.py`: text and fonts. One tag per name, with the name centred and shrunk to fit.
 
 Copy one into your own plugins folder and change it. That's the quickest way to start.
