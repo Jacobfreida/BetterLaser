@@ -115,4 +115,26 @@ assert "Select" in plugins.run("topo_lines.py:topo_lines", {}, [ell], [])["faile
 line = {"id": "l", "type": "path", "x": 0, "y": 0, "w": 10, "h": 0.01, "nat_w": 10, "nat_h": 0.01, "rot": 0, "paths": [[[0, 0], [10, 0]]]}
 r = plugins.run("topo_lines.py:topo_lines", {}, [line], ["l"])
 assert not r["add"] and "closed shape" in r["messages"][0]
+# text in a shape: fills the shape, stays inside it, both modes, multi-line
+hexpts = [[30 + 30 * math.cos(math.pi / 6 + k * math.pi / 3), 26 + 30 * math.sin(math.pi / 6 + k * math.pi / 3)] for k in range(7)]
+hexa = {"id": "h", "type": "path", "x": 0, "y": 0, "w": 60, "h": 60, "nat_w": 60, "nat_h": 60, "rot": 0, "paths": [hexpts]}
+ctx = plugins.Context([hexa], [])
+poly = ctx.outline(hexa)[0]
+def _inside(x, y):
+    c = False
+    for (ax, ay), (bx, by) in zip(poly, poly[1:]):
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay): c = not c
+    return c
+if fam:
+    for vals in ({"text": "O"}, {"text": "JFD"}, {"text": "A\nB", "smooth": 0}, {"text": "JFD", "mode": "fit"}):
+        r = plugins.run("text_in_shape.py:text_in_shape", {**vals, "font": fam, "bold": False, "margin": 3}, [hexa], ["h"])
+        assert "failed" not in r, r
+        t = r["add"][0]
+        pts = [(t["x"] + x, t["y"] + y) for q in t["paths"] for x, y in q]
+        assert all(math.isfinite(x) and math.isfinite(y) and _inside(x, y) for x, y in pts), vals
+        ys = [y for _, y in pts]
+        if vals["text"] == "O":                # an O warped into the hexagon reaches its top and bottom points
+            py = [y for _, y in poly]
+            assert min(ys) < min(py) + 3 + 3 and max(ys) > max(py) - 3 - 3, (min(ys), max(ys), min(py), max(py))
+    assert "Type the text" in plugins.run("text_in_shape.py:text_in_shape", {"text": "  ", "font": fam}, [hexa], ["h"])["failed"]
 print("plugins ok")

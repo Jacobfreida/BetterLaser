@@ -97,7 +97,7 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
 - **Plugins (puzzle-piece button on the left):** add-ons written in Python. Each plugin adds
   actions with their own settings form; running one adds or changes objects as a single undo
   step. Put your own in `%APPDATA%\p2s-tools\plugins` and press *Reload*. Three examples ship in
-  `plugins/` (grid of shapes, frame around the selection, name tags, topographic lines). How to write one:
+  `plugins/` (grid of shapes, frame around the selection, name tags, topographic lines, text in a shape). How to write one:
   [plugins/README.md](plugins/README.md). Plugins run with full access to your computer, so only
   install ones you trust.
 - **Load job on laser** uploads it in the same binary format Studio uses. Then press **Start**
