@@ -11,6 +11,8 @@ A design is plain JSON (also the app's project file format):
   "objects": [
     {"id": "...", "type": "rect" | "ellipse" | "text" | "image" | "path",
      "x": 10, "y": 10, "w": 50, "h": 20, "rot": 0,          # mm, rot = degrees clockwise
+     "flip_x": false, "flip_y": false,   # optional: mirrored in its own box, before rotation
+                                         # (images arrive with the pixels already mirrored)
      "corners": {"style": "round" | "chamfer", "r": [tl, tr, br, bl]},   # rect only, mm
      "text": {"content": "Hi", "font": "<path>|<index>", "size": 20, "align": "left",
               "line_spacing": 1.2, "letter_spacing": 0},
@@ -252,17 +254,19 @@ def local_geometry(o: dict):
 
 
 def place(paths, nat_w, nat_h, o):
-    """Scale local geometry to the object box, rotate about its centre, move into place."""
+    """Scale local geometry to the object box, mirror it if asked, rotate about its centre, move into place."""
     x, y, w, h = float(o["x"]), float(o["y"]), float(o["w"]), float(o["h"])
     sx, sy = w / nat_w, h / nat_h
     a = math.radians(float(o.get("rot", 0) or 0))
     ca, sa = math.cos(a), math.sin(a)
     cx, cy = x + w / 2, y + h / 2
+    fx = -1.0 if o.get("flip_x") else 1.0     # mirrored within its own box, before rotating
+    fy = -1.0 if o.get("flip_y") else 1.0
     out = []
     for p in paths:
         q = []
         for px, py in p:
-            lx, ly = px * sx - w / 2, py * sy - h / 2
+            lx, ly = (px * sx - w / 2) * fx, (py * sy - h / 2) * fy
             q.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
         out.append(q)
     return out

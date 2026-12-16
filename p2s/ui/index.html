@@ -76,6 +76,7 @@ label.f{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--
 label.f input,label.f select,label.f textarea{width:100%;padding:6px 7px;border:1px solid var(--line);border-radius:var(--radius);background:#fff;color:var(--ink);font-size:14px;min-width:0}
 label.f textarea{resize:vertical;min-height:54px}
 .row{display:flex;gap:8px;align-items:center}
+#mirrorRow .btn[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
 .muted{color:var(--ink2);font-size:13px}
 .empty{color:var(--ink2);font-size:13.5px;line-height:1.45}
 .modes{display:grid;grid-template-columns:repeat(5,1fr);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
@@ -204,6 +205,11 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
   <section id="objSec">
     <h2 id="objTitle">Nothing selected</h2><p class="muted hidden" id="multiNote" style="margin:-4px 0 8px;line-height:1.4"></p>
     <p class="empty" id="objEmpty">Draw a shape, add text or a picture with the tools on the left. Click an object to edit its size and laser settings.</p>
+    <div class="row hidden" id="mirrorRow" style="margin:0 0 10px">
+      <button class="btn small" id="mirX" title="Mirror left to right (Shift+H)">Mirror ↔</button>
+      <button class="btn small" id="mirY" title="Mirror top to bottom (Shift+V)">Mirror ↕</button>
+      <span class="muted" id="mirNote"></span>
+    </div>
     <div id="objFields" class="hidden">
       <div class="grid2">
         <label class="f">X (mm)<input id="fx" type="number" step="0.1"></label>
@@ -530,11 +536,17 @@ function drawRotary(){
   }
 }
 
-function objTransform(o){ return `translate(${o.x + o.w / 2} ${o.y + o.h / 2}) rotate(${o.rot || 0}) translate(${-o.w / 2} ${-o.h / 2})`; }
+// Mirroring: o.flip_x / o.flip_y flip the object within its own box (before rotation). The object's
+// own coordinates (crop, eraser, outlines) stay unmirrored; only placing it on the bed mirrors it.
+const flipOf = o => [o.flip_x ? -1 : 1, o.flip_y ? -1 : 1];
+function objTransform(o, mirrored){
+  const [fx, fy] = mirrored ? flipOf(o) : [1, 1];
+  return `translate(${o.x + o.w / 2} ${o.y + o.h / 2}) rotate(${o.rot || 0})${fx < 0 || fy < 0 ? ` scale(${fx} ${fy})` : ""} translate(${-o.w / 2} ${-o.h / 2})`;
+}
 
 function drawObject(o){
   const mode = (o.op && o.op.mode) || "off", col = OPCOL[mode], sw = px() * (mode === "cut" ? 2 : 1.5);
-  const g = el("g", {transform:objTransform(o), "data-id":o.id, style:"cursor:move"}, svg);
+  const g = el("g", {transform:objTransform(o, true), "data-id":o.id, style:"cursor:move"}, svg);
   const fillOn = mode === "fill";
   const vis = {fill: fillOn ? col : "rgba(0,0,0,0)", "fill-opacity": fillOn ? 0.75 : 1, stroke:col, "stroke-width":sw, "vector-effect":"non-scaling-stroke"};
   if (mode === "off") vis["stroke-dasharray"] = `${px() * 4} ${px() * 3}`;
@@ -568,7 +580,7 @@ function drawObject(o){
 }
 
 function drawSelection(o, outlineOnly){
-  const g = el("g", {transform:objTransform(o)}, svg), hs = px() * 9;
+  const g = el("g", {transform:objTransform(o, !!(cropEd && cropEd.id === o.id))}, svg), hs = px() * 9;
   el("rect", {x:0, y:0, width:o.w, height:o.h, fill:"none", stroke:"#F2B400", "stroke-width":px() * 1.4, "stroke-dasharray":`${px() * 5} ${px() * 3}`}, g);
   if (isWrapped(o) || outlineOnly) return;
   if (cropEd && cropEd.id === o.id){
@@ -737,10 +749,45 @@ document.addEventListener("keydown", ev => {
   if (ev.key === "Escape"){ setSel(null); setTool("select"); showHeadPanel(false); inspector(); render(); return; }
   const arrows = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]};
   if (arrows[ev.key] && sel){ ev.preventDefault(); const s = ev.shiftKey ? 10 : 1; snapshot(); for (const o of selected()){ o.x = r3(o.x + arrows[ev.key][0] * s); o.y = r3(o.y + arrows[ev.key][1] * s); } render(); inspectorValues(); autosave(); return; }
+  if (ev.shiftKey && sel && (ev.key === "H" || ev.key === "V")){ ev.preventDefault(); mirror(ev.key === "H" ? "x" : "y"); return; }
   const keys = {v:"select", r:"rect", e:"ellipse", t:"text", l:"line", p:"shape"};
   if (keys[ev.key.toLowerCase()]) setTool(keys[ev.key.toLowerCase()]);
 });
 document.addEventListener("keyup", ev => { if (ev.key === " ") spaceDown = false; });
+
+// Mirror the selection as it looks on the bed. One object flips in place; several flip as a group
+// (their positions mirror about the middle of the selection too). A mirrored, rotated object
+// turns the other way: mirror(rotate(a)) = rotate(-a) then mirror.
+function mirror(axis){
+  const objs = selected().filter(o => !isWrapped(o));
+  if (!objs.length){ if (sel) toast("Text wrapped round a shape follows its shape; mirror the shape instead.", true); return; }
+  snapshot();
+  let c = null;
+  if (objs.length > 1){
+    let lo = Infinity, hi = -Infinity;
+    for (const o of objs){
+      const a = (o.rot || 0) * Math.PI / 180, ext = axis === "x" ? (Math.abs(o.w * Math.cos(a)) + Math.abs(o.h * Math.sin(a))) / 2 : (Math.abs(o.w * Math.sin(a)) + Math.abs(o.h * Math.cos(a))) / 2;
+      const m = axis === "x" ? o.x + o.w / 2 : o.y + o.h / 2; lo = Math.min(lo, m - ext); hi = Math.max(hi, m + ext);
+    }
+    c = (lo + hi) / 2;
+  }
+  for (const o of objs){
+    const k = axis === "x" ? "flip_x" : "flip_y";
+    if (o[k]) delete o[k]; else o[k] = true;
+    if (o.rot) o.rot = r3((360 - o.rot) % 360);
+    if (c !== null){ if (axis === "x") o.x = r3(2 * c - o.x - o.w); else o.y = r3(2 * c - o.y - o.h); }
+    if (o.type === "image") processImage(o);
+  }
+  render(); inspector(); estimate(); autosave();
+}
+function mirrorUI(){
+  const objs = selected();
+  F("mirrorRow").classList.toggle("hidden", !objs.length);
+  const o = sel && obj(sel), fx = o && o.flip_x, fy = o && o.flip_y;
+  F("mirX").setAttribute("aria-pressed", !multi() && !!fx); F("mirY").setAttribute("aria-pressed", !multi() && !!fy);
+  F("mirNote").textContent = multi() || !o ? "" : fx && fy ? "Mirrored both ways" : fx ? "Mirrored" : fy ? "Mirrored (upside down)" : "";
+  $("#imgprev").style.transform = o && o.type === "image" ? `scale(${fx ? -1 : 1}, ${fy ? -1 : 1})` : "";
+}
 
 function duplicate(){
   const src = selected(); if (!src.length) return; snapshot();
@@ -765,10 +812,13 @@ for (const b of document.querySelectorAll("[data-tool]")) b.onclick = () => setT
 
 // ---------------------------------------------------------------- inspector
 const F = id => document.getElementById(id);
+F("mirX").onclick = () => mirror("x");
+F("mirY").onclick = () => mirror("y");
 const modeAllowed = (o, m) => o.type === "image" ? (m === "image" || m === "off") : !(m === "image" || (m === "fill" && o.shape && o.shape.kind === "line"));
 function inspector(){
   const o = sel && obj(sel);
   F("multiNote").classList.toggle("hidden", !multi());
+  mirrorUI();
   if (o && multi()){
     // several objects: only the laser settings, which then apply to all of them
     const all = selected();
@@ -806,7 +856,7 @@ function inspector(){
   }
   if (o.type === "text"){ F("ttext").value = o.text.content; F("tfont").value = o.text.font; F("tsize").value = o.text.size; F("talign").value = o.text.align || "left"; }
   if (o.type === "image") F("iuncrop").classList.toggle("hidden", !o.crop);
-  if (o.type === "image"){ const a = o.adj || {}; F("ibright").value = a.brightness || 0; F("icontrast").value = a.contrast || 0; F("igamma").value = a.gamma || 1; F("iinvert").checked = !!a.invert; const pc = procCache.get(o.id); $("#imgprev").src = pc ? pc.url : ""; }
+  if (o.type === "image"){ const a = o.adj || {}; F("ibright").value = a.brightness || 0; F("icontrast").value = a.contrast || 0; F("igamma").value = a.gamma || 1; F("iinvert").checked = !!a.invert; const pc = procCache.get(o.id); $("#imgprev").src = pc ? pc.url : ""; mirrorUI(); }
   for (const b of document.querySelectorAll("#modes button")){
     const m = b.dataset.m; b.setAttribute("aria-pressed", o.op.mode === m);
     b.disabled = !modeAllowed(o, m);
@@ -1025,7 +1075,8 @@ snapUI();
 function objectLoops(o){
   // the object's outlines in bed mm, as [{pts, closed}]
   const a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), cx = o.x + o.w / 2, cy = o.y + o.h / 2;
-  const T = (lx, ly) => { const dx = lx - o.w / 2, dy = ly - o.h / 2; return [cx + dx * ca - dy * sa, cy + dx * sa + dy * ca]; };
+  const [fx, fy] = flipOf(o);
+  const T = (lx, ly) => { const dx = (lx - o.w / 2) * fx, dy = (ly - o.h / 2) * fy; return [cx + dx * ca - dy * sa, cy + dx * sa + dy * ca]; };
   if (o.type === "rect"){ const pts = rectOutline(o.w, o.h, o.corners); pts.pop(); return [{closed:true, pts:pts.map(([x, y]) => T(x, y))}]; }
   if (o.type === "ellipse"){ const n = 360, pts = []; for (let i = 0; i < n; i++){ const t = 2 * Math.PI * i / n; pts.push(T(o.w / 2 + o.w / 2 * Math.cos(t), o.h / 2 + o.h / 2 * Math.sin(t))); } return [{closed:true, pts}]; }
   const paths = o.type === "text" ? o._outline && o._outline.paths : o.paths, nw = o.type === "text" ? o._outline && o._outline.nat_w : o.nat_w, nh = o.type === "text" ? o._outline && o._outline.nat_h : o.nat_h;
@@ -1398,7 +1449,8 @@ function editMask(o){
 function toImagePx(o, p, clampIt){
   const im = imgCache.get(o.id); if (!im) return null;
   const [w, h] = maskSize(im), a = -(o.rot || 0) * Math.PI / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
-  const lx = (p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a) + o.w / 2, ly = (p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a) + o.h / 2;
+  const [fx, fy] = flipOf(o);
+  const lx = ((p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a)) * fx + o.w / 2, ly = ((p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a)) * fy + o.h / 2;
   if (!clampIt && (lx < 0 || ly < 0 || lx > o.w || ly > o.h)) return null;
   const c = cropOf(o);
   return {x:(c[0] + lx / o.w * (c[2] - c[0])) * w, y:(c[1] + ly / o.h * (c[3] - c[1])) * h};
@@ -1480,7 +1532,8 @@ function cropFull(o){
 }
 function toLocal(o, p){
   const a = -(o.rot || 0) * Math.PI / 180, cx = o.x + o.w / 2, cy = o.y + o.h / 2;
-  return {x:(p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a) + o.w / 2, y:(p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a) + o.h / 2};
+  const [fx, fy] = flipOf(o);
+  return {x:((p.x - cx) * Math.cos(a) - (p.y - cy) * Math.sin(a)) * fx + o.w / 2, y:((p.x - cx) * Math.sin(a) + (p.y - cy) * Math.cos(a)) * fy + o.h / 2};
 }
 function moveCrop(d, q, keepShape){
   const f = cropFull(d.o), s = d.start, dx = q.x - d.p0.x, dy = q.y - d.p0.y, MIN = 1, b = {...s};
@@ -1518,7 +1571,7 @@ function applyCrop(){
   snapshot();
   const f = cropFull(o), c = [(e.l - f.l) / f.W, (e.t - f.t) / f.H, (e.r - f.l) / f.W, (e.b - f.t) / f.H].map(v => Math.min(1, Math.max(0, Math.round(v * 1e6) / 1e6)));
   // keep the kept part exactly where it was on the bed
-  const a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), mx = (e.l + e.r) / 2 - o.w / 2, my = (e.t + e.b) / 2 - o.h / 2;
+  const a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), mx = ((e.l + e.r) / 2 - o.w / 2) * flipOf(o)[0], my = ((e.t + e.b) / 2 - o.h / 2) * flipOf(o)[1];
   const gx = o.x + o.w / 2 + mx * ca - my * sa, gy = o.y + o.h / 2 + mx * sa + my * ca, w = e.r - e.l, h = e.b - e.t;
   if (c[0] <= 0 && c[1] <= 0 && c[2] >= 1 && c[3] >= 1) delete o.crop; else o.crop = c;
   o.w = r3(w); o.h = r3(h); o.x = r3(gx - w / 2); o.y = r3(gy - h / 2);
@@ -1529,7 +1582,7 @@ F("iuncrop").onclick = () => {
   const o = obj(sel); if (!o || !o.crop) return;
   setTool("select"); snapshot();
   const f = cropFull(o), a = (o.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
-  const mx = (f.l + f.r) / 2 - o.w / 2, my = (f.t + f.b) / 2 - o.h / 2, gx = o.x + o.w / 2 + mx * ca - my * sa, gy = o.y + o.h / 2 + mx * sa + my * ca;
+  const mx = ((f.l + f.r) / 2 - o.w / 2) * flipOf(o)[0], my = ((f.t + f.b) / 2 - o.h / 2) * flipOf(o)[1], gx = o.x + o.w / 2 + mx * ca - my * sa, gy = o.y + o.h / 2 + mx * sa + my * ca;
   delete o.crop; o.w = r3(f.W); o.h = r3(f.H); o.x = r3(gx - f.W / 2); o.y = r3(gy - f.H / 2);
   processImage(o); inspector(); render(); estimate(); autosave();
 };
@@ -1591,9 +1644,19 @@ async function processImage(o){
     d[j] = 238 - burn * 175; d[j + 1] = 222 - burn * 170; d[j + 2] = 190 - burn * 150; d[j + 3] = burn > 0 ? 255 : 0;
   }
   ctx.putImageData(id, 0, 0);
-  procCache.set(o.id, {cols, rows, data:out, url:c.toDataURL()});
+  // the preview is drawn inside the mirrored object box; the laser gets the mirrored pixels
+  procCache.set(o.id, {cols, rows, data:mirrorPixels(out, cols, rows, o.flip_x, o.flip_y), url:c.toDataURL()});
   if (sel === o.id) $("#imgprev").src = procCache.get(o.id).url;
   render();
+}
+function mirrorPixels(px, cols, rows, fx, fy){
+  if (!fx && !fy) return px;
+  const out = new Uint8Array(px.length);
+  for (let y = 0; y < rows; y++){
+    const sy = fy ? rows - 1 - y : y;
+    for (let x = 0; x < cols; x++) out[y * cols + x] = px[sy * cols + (fx ? cols - 1 - x : x)];
+  }
+  return out;
 }
 function b64(bytes){ let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
 

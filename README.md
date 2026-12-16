@@ -73,6 +73,9 @@ Then click **Connect** (the address box says `usb` for the USB-C cable).
   it wraps each way, so you line up the object's centre line with the laser instead of guessing
   from the top edge as Studio does. *Line up by: Edge* keeps Studio's behaviour. One full turn is
   shown on the bed. Rotary projects from Studio (.xcs) import with their settings.
+- **Mirror:** *Mirror ↔* and *Mirror ↕* at the top of the object panel (or Shift+H / Shift+V) flip
+  shapes, text, imported shapes and pictures, e.g. to engrave on the back of glass or acrylic. With
+  several objects selected they mirror as a group. Mirroring again undoes it.
 - **Selecting several objects:** Ctrl+click (Cmd+click on a Mac) adds an object to the selection
   or takes it out; Ctrl+A selects everything. Drag any of them to move them together (snap uses
   the box around the group), and arrow keys, Delete and Ctrl+D work on all. The Laser panel then

@@ -132,3 +132,18 @@ for bad in ({"id": "c", "y": 5}, {"id": "zz", "y": 5}, {"id": "b", "y": 40}):
         pass
 print("design checks passed: fill, nonzero holes/overlaps, rotation, text box, image power, job order, "
       "text wrapped round shapes, lines, text boxes, rectangle corners, resume")
+
+# mirroring: flip_x mirrors within the box before rotation, so a mirrored object rotated by -a
+# is the exact mirror image of the original rotated by a
+import math as _m
+src = {"type": "rect", "x": 50, "y": 40, "w": 40, "h": 20, "rot": 30, "corners": {"style": "round", "r": [8, 0, 0, 0]}}
+mir = {**src, "rot": 330, "flip_x": True}
+A = sorted((round(2 * 70 - x, 3), round(y, 3)) for q in design.place(*design.local_geometry(src), src) for x, y in q)
+B = sorted((round(x, 3), round(y, 3)) for q in design.place(*design.local_geometry(mir), mir) for x, y in q)
+assert max(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(A, B)) < 1e-6
+both = {**src, "rot": 0, "flip_x": True, "flip_y": True}
+plain = {**src, "rot": 180}
+P = sorted((round(x, 6), round(y, 6)) for q in design.place(*design.local_geometry(both), both) for x, y in q)
+Q = sorted((round(x, 6), round(y, 6)) for q in design.place(*design.local_geometry(plain), plain) for x, y in q)
+assert P == Q                     # mirrored both ways = turned half way round
+print("mirror ok")
